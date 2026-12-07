@@ -107,6 +107,24 @@ class RunAgyTests(AntigravityBase):
         self.assertIn("没有产出", result["error"])
         self.assertIn("Bash", result["error"])
 
+    def test_run_agy_denied_action_with_partial_text_is_failure(self):
+        helpers.set_behavior(
+            self.fake,
+            stdout='{"status":"SUCCESS","response":"我将先检查目录。","denied_actions":'
+                   '[{"action":"command","display_name":"Bash"}]}',
+        )
+        result = server.run_agy("q")
+        self.assertIs(result["ok"], False)
+        for want in ("不完整", "Bash", "我将先检查目录"):
+            self.assertIn(want, result["error"])
+
+    def test_run_agy_read_files_none_adds_nothing(self):
+        helpers.set_behavior(self.fake, stdout='{"status":"SUCCESS","response":"ok"}')
+        server.run_agy("q")
+        argv = helpers.read_calls(self.fake)[0]["argv"]
+        self.assertNotIn("--settings", argv)
+        self.assertNotIn("--add-dir", argv)
+
     def test_run_agy_nonzero_exit_is_failure(self):
         helpers.set_behavior(self.fake, exit_code=3, stderr="boom")
         result = server.run_agy("q")
@@ -146,6 +164,32 @@ class ToolTests(AntigravityBase):
         text = self.call_tool("antigravity_analyze_file", {"file_path": missing, "question": "q"})
         self.assertIn("文件不存在", text)
         self.assertEqual(helpers.read_calls(self.fake), [])
+
+    def test_analyze_file_grants_read_permission(self):
+        helpers.set_behavior(self.fake, stdout='{"status":"SUCCESS","response":"内容"}')
+        target = self.tmp / "data.txt"
+        target.write_text("hi", encoding="utf-8")
+        resolved = str(target.resolve())
+        self.call_tool("antigravity_analyze_file", {
+            "file_path": str(target), "question": "写了什么", "output_dir": str(self.tmp / "out")})
+        argv = helpers.read_calls(self.fake)[0]["argv"]
+        rules = json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"]
+        self.assertIn(f"read_file({resolved})", rules)
+        self.assertEqual(argv[-2], "-p")
+        self.assertTrue(argv[-1].startswith(f"@{resolved}"))
+
+    def test_analyze_file_path_with_parens_uses_add_dir(self):
+        helpers.set_behavior(self.fake, stdout='{"status":"SUCCESS","response":"内容"}')
+        folder = self.tmp / "a(b)"
+        folder.mkdir()
+        target = folder / "data.txt"
+        target.write_text("hi", encoding="utf-8")
+        self.call_tool("antigravity_analyze_file", {
+            "file_path": str(target), "question": "q", "output_dir": str(self.tmp / "out")})
+        argv = helpers.read_calls(self.fake)[0]["argv"]
+        self.assertNotIn("--settings", argv)
+        i = argv.index("--add-dir")
+        self.assertEqual(argv[i + 1], str(folder.resolve()))
 
     def test_research_writes_file_and_returns_summary(self):
         reply = "TL;DR 结论：选 A\n第二行\n第三行"

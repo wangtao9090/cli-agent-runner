@@ -182,11 +182,14 @@ def list_agy_models() -> dict:
     return {"ok": True, "models": models, "error": ""}
 
 
-def run_agy(prompt: str, model: str | None = None, timeout: int = AGY_TIMEOUT) -> dict:
+def run_agy(prompt: str, model: str | None = None, timeout: int = AGY_TIMEOUT,
+            *, read_files: list[str] | None = None) -> dict:
     """用 Antigravity CLI 跑一次只读（plan 模式）任务。
 
     返回 {"ok": bool, "text": str, "error": str, "usage": dict | None}。
     在全新的空目录里运行，避免它读到无关文件；提示词里需要的内容要自己写进去。
+    read_files：需要放行读取的文件绝对路径。plan 模式下读工作目录以外的文件会被无人值守地拒绝，
+    所以逐个文件放行；路径含括号时规则语法无法安全表达，改为把其父目录加进工作区。
     """
     agy = cli_env.find_bin("agy", "AGY_BIN")
     if not agy:
@@ -194,6 +197,14 @@ def run_agy(prompt: str, model: str | None = None, timeout: int = AGY_TIMEOUT) -
     cmd = [agy, "--mode", "plan", "--output-format", "json"]
     if model:
         cmd += ["--model", model]
+    if read_files:
+        safe = [p for p in read_files if "(" not in p and ")" not in p]
+        if safe:
+            rules = {"permissions": {"allow": [f"read_file({p})" for p in safe]}}
+            cmd += ["--settings", json.dumps(rules, ensure_ascii=False)]
+        for p in read_files:
+            if p not in safe:
+                cmd += ["--add-dir", str(Path(p).parent)]
     cmd += ["-p", prompt]
 
     workdir = tempfile.mkdtemp(prefix="ai-crew-agy-")
@@ -230,12 +241,15 @@ def run_agy(prompt: str, model: str | None = None, timeout: int = AGY_TIMEOUT) -
     status = payload.get("status")
     if status is not None and status != "SUCCESS":
         return fail(f"Antigravity 状态为 {status}。{stderr[-500:]}".strip())
+    denied = payload.get("denied_actions")
+    if isinstance(denied, list) and denied:
+        # 有被拒的操作就是在那一步停住了，即使有答复也只是动手之前的半句话
+        names = "、".join(str(d.get("display_name", "")) for d in denied if isinstance(d, dict))
+        hint = f"它想使用「{names}」，只读模式不允许。请把需要的内容直接写进提示词，或换一个不需要运行命令的问法。"
+        if not text:
+            return fail(f"Antigravity 没有产出：{hint}")
+        return fail(f"Antigravity 的答复不完整：{hint}\n它已给出的部分：{text[:500]}")
     if not text:
-        denied = payload.get("denied_actions")
-        if isinstance(denied, list) and denied:
-            names = "、".join(str(d.get("display_name", "")) for d in denied if isinstance(d, dict))
-            return fail(f"Antigravity 没有产出：它想使用「{names}」，只读模式不允许。"
-                        "请把需要的内容直接写进提示词，或换一个不需要运行命令的问法。")
         return fail(f"Antigravity 没有产出。{stderr[-500:]}".strip())
     return {"ok": True, "text": text, "error": "", "usage": usage}
 
@@ -944,17 +958,21 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
 
     # ── antigravity_analyze_file ───────────────────────────────────────────
     elif name == "antigravity_analyze_file":
-        file_path = Path(arguments["file_path"]).expanduser()
+        given     = Path(arguments["file_path"]).expanduser()
         question  = arguments["question"]
 
-        if not file_path.is_absolute():
+        if not given.is_absolute():
             return [types.TextContent(type="text", text="❌ file_path 需要绝对路径")]
-        if not file_path.exists():
-            return [types.TextContent(type="text", text=f"❌ 文件不存在：{file_path}")]
+        if not given.exists():
+            return [types.TextContent(type="text", text=f"❌ 文件不存在：{given}")]
+        file_path = given.resolve()
+        # 解析前后路径不同（如 /tmp 与 /private/tmp）时两个都放行
+        read_files = list(dict.fromkeys([str(file_path), str(given)]))
 
         # 将文件引用合并到 -p prompt 中
         full_prompt = f"@{file_path}\n\n{question}\n\n请在开头用3句话写出核心结论："
-        result = await asyncio.to_thread(run_agy, full_prompt, arguments.get("model"))
+        result = await asyncio.to_thread(
+            lambda: run_agy(full_prompt, arguments.get("model"), read_files=read_files))
         if not result["ok"]:
             return [types.TextContent(type="text", text=f"❌ {result['error']}")]
 
