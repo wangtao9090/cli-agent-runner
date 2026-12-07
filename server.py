@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
 CLI Tools MCP Server — Token 优化重构版
-将 GitHub Copilot CLI、Gemini CLI 和豆包 CLI 封装为 MCP 工具
+将 GitHub Copilot CLI、Antigravity CLI（agy）和豆包 CLI 封装为 MCP 工具
 
 核心策略（减少 Claude Token 消耗）：
-  1. gemini_research    → 长文本 100% 落地文件，只返回摘要 + 路径
-  2. gemini_analyze_file→ 同上
+  1. antigravity_research    → 长文本 100% 落地文件，只返回摘要 + 路径
+  2. antigravity_analyze_file→ 同上
   3. copilot            → 增加 review_mode，强制冷酷格式，大输出自动落地
   4. copilot_review     → 专用 Code Review 工具，预置 cold prompt，极简输出
 
@@ -17,14 +17,11 @@ import tempfile
 import asyncio
 import re
 import os
+import shutil
 import json
-import time
 import uuid
 import threading
 from concurrent.futures import ThreadPoolExecutor
-import urllib.request
-import urllib.error
-import urllib.parse
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -33,9 +30,14 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp import types
 
+import cli_env
+
+# 桌面应用启动的 MCP 服务 PATH 往往很短，先补全，再去找 agy 这类命令
+os.environ["PATH"] = cli_env.normalized_path()
+
 app = Server("ai-crew")
 
-# ── 输出目录（所有 Gemini 输出强制落地）────────────────────────────────────
+# ── 输出目录（所有 Antigravity 输出强制落地）────────────────────────────────────
 RESEARCH_DIR = Path.home() / ".claude" / "research"   # 调研报告
 REVIEW_DIR   = Path.home() / ".claude" / "reviews"    # Code Review
 DOCS_DIR     = Path.home() / ".claude" / "docs"       # 架构文档 / 产品手册
@@ -45,32 +47,31 @@ for _d in (RESEARCH_DIR, REVIEW_DIR, DOCS_DIR):
 # 输出超过此行数时自动写文件（Copilot 模式）
 AUTO_FILE_THRESHOLD = 80
 
-# ── Gemini OAuth ────────────────────────────────────────────────────────────
-GEMINI_CREDS_PATH        = Path.home() / ".gemini" / "oauth_creds.json"
-GOOGLE_TOKEN_URL         = "https://oauth2.googleapis.com/token"
-GOOGLE_MODELS_URL        = "https://generativelanguage.googleapis.com/v1beta/models"
-# Gemini CLI OAuth App 凭证
-# 来源：https://github.com/google-gemini/gemini-cli（MIT License，公开凭证）
-# 设置方式（二选一）：
-#   1. 环境变量：export GEMINI_CLI_CLIENT_ID=... GEMINI_CLI_CLIENT_SECRET=...
-#   2. 本地文件：复制 credentials.example.py 为 credentials_local.py 并填入值
-try:
-    from credentials_local import GEMINI_CLI_CLIENT_ID, GEMINI_CLI_CLIENT_SECRET
-except ImportError:
-    GEMINI_CLI_CLIENT_ID     = os.environ.get("GEMINI_CLI_CLIENT_ID", "")
-    GEMINI_CLI_CLIENT_SECRET = os.environ.get("GEMINI_CLI_CLIENT_SECRET", "")
-
-_model_cache: tuple[list[str], float] | None = None
-CACHE_TTL = 3600
-
-FALLBACK_MODELS = [
-    "gemini-3-pro-preview",
-    "gemini-3-flash-preview",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
+# ── Antigravity（agy）配置 ────────────────────────────────────────────────
+AGY_TIMEOUT = 1800
+# `agy models` 某一天的输出，只用于工具参数说明，不用于校验；最新清单用 antigravity_models 查询。
+KNOWN_AGY_MODELS: list[tuple[str, str]] = [
+    ("gemini-4-neon-high", "Gemini 4 Neon (High)"),
+    ("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
+    ("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+    ("gemini-4-neon-low", "Gemini 4 Neon (Low)"),
+    ("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
+    ("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+    ("gemini-4-carbon-low", "Gemini 4 Carbon (Low)"),
+    ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+    ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+    ("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+    ("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+    ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+    ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+    ("gemini-pro-orchestrator-argon", "Orchestrator (Argon)"),
+    ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
+    ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
+    ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+    ("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+    ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+    ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
 ]
-DEFAULT_MODEL = "gemini-3-pro-preview"
 
 # ── Copilot 配置 ─────────────────────────────────────────────────────────────
 COPILOT_BIN    = os.path.expanduser("~/.local/bin/copilot")
@@ -130,83 +131,6 @@ HUMANIZE_PREFIX = (
 )
 
 
-# ── Gemini 认证工具函数 ───────────────────────────────────────────────────────
-
-def _http_get(url: str, token: str) -> dict:
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        return json.loads(resp.read())
-
-
-def _refresh_access_token(creds: dict) -> str | None:
-    try:
-        data = urllib.parse.urlencode({
-            "client_id":     GEMINI_CLI_CLIENT_ID,
-            "client_secret": GEMINI_CLI_CLIENT_SECRET,
-            "refresh_token": creds["refresh_token"],
-            "grant_type":    "refresh_token",
-        }).encode()
-        req = urllib.request.Request(GOOGLE_TOKEN_URL, data=data, method="POST")
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            new_token = json.loads(resp.read())
-        creds["access_token"] = new_token["access_token"]
-        creds["expiry_date"]  = int(time.time() * 1000) + new_token.get("expires_in", 3600) * 1000
-        with open(GEMINI_CREDS_PATH, "w") as f:
-            json.dump(creds, f)
-        return creds["access_token"]
-    except Exception:
-        return None
-
-
-def _get_valid_token() -> str | None:
-    if not GEMINI_CREDS_PATH.exists():
-        return None
-    try:
-        with open(GEMINI_CREDS_PATH) as f:
-            creds = json.load(f)
-        if int(time.time() * 1000) + 60_000 >= creds.get("expiry_date", 0):
-            return _refresh_access_token(creds)
-        return creds.get("access_token")
-    except Exception:
-        return None
-
-
-def fetch_gemini_models() -> list[str]:
-    global _model_cache
-    if _model_cache and (time.time() - _model_cache[1]) < CACHE_TTL:
-        return _model_cache[0]
-    token = _get_valid_token()
-    if not token:
-        return FALLBACK_MODELS
-    try:
-        data = _http_get(f"{GOOGLE_MODELS_URL}?pageSize=200", token)
-        models = []
-        for m in data.get("models", []):
-            model_id = m.get("name", "").split("/")[-1]
-            supported = [s.get("name", "") for s in m.get("supportedGenerationMethods", [])]
-            if model_id.startswith("gemini") and "generateContent" in supported:
-                models.append(model_id)
-        if not models:
-            return FALLBACK_MODELS
-
-        def sort_key(m: str):
-            version = 0.0
-            for p in m.split("-")[1:]:
-                try:
-                    version = float(p); break
-                except ValueError:
-                    continue
-            # preview 优先，pro > flash > flash-lite
-            tier = 0 if "pro" in m else (2 if "flash-lite" in m else 1)
-            return (-version, "preview" not in m, tier, m)
-
-        models.sort(key=sort_key)
-        _model_cache = (models, time.time())
-        return models
-    except Exception:
-        return FALLBACK_MODELS
-
-
 # ── 通用工具函数 ──────────────────────────────────────────────────────────────
 
 STDERR_NOISE_PATTERNS = [
@@ -221,6 +145,99 @@ _noise_re = re.compile("|".join(STDERR_NOISE_PATTERNS))
 def filter_stderr(stderr: str) -> str:
     lines = [ln for ln in stderr.splitlines() if not _noise_re.search(ln)]
     return "\n".join(lines).strip()
+
+
+def parse_agy_models(text: str) -> list[tuple[str, str]]:
+    """解析 `agy models` 的输出：每行「模型号<TAB>名称」，跳过空行和没有制表符的行。"""
+    models: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        if "\t" not in line:
+            continue
+        model_id, name = line.split("\t", 1)
+        if model_id.strip():
+            models.append((model_id.strip(), name.strip()))
+    return models
+
+
+def _agy_not_found() -> str:
+    return f"找不到 agy 命令（已查找 PATH：{os.environ.get('PATH', '')}）。请安装 Antigravity CLI，或用环境变量 AGY_BIN 指定路径。"
+
+
+def list_agy_models() -> dict:
+    """跑 `agy models` 取今天的模型清单。该命令要 3 秒左右，只给 antigravity_models 工具用。"""
+    agy = cli_env.find_bin("agy", "AGY_BIN")
+    if not agy:
+        return {"ok": False, "models": [], "error": _agy_not_found()}
+    try:
+        result = subprocess.run([agy, "models"], capture_output=True, text=True, timeout=20,
+                                stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "models": [], "error": "agy models 超时（20 秒）"}
+    except Exception as e:  # noqa: BLE001 - 工具处理不向外抛异常
+        return {"ok": False, "models": [], "error": f"agy models 执行出错：{e}"}
+    models = parse_agy_models(result.stdout)
+    if result.returncode != 0 or not models:
+        detail = filter_stderr(result.stderr) or result.stdout.strip()[:500] or "没有返回任何模型"
+        return {"ok": False, "models": [], "error": f"agy models 失败：{detail}"}
+    return {"ok": True, "models": models, "error": ""}
+
+
+def run_agy(prompt: str, model: str | None = None, timeout: int = AGY_TIMEOUT) -> dict:
+    """用 Antigravity CLI 跑一次只读（plan 模式）任务。
+
+    返回 {"ok": bool, "text": str, "error": str, "usage": dict | None}。
+    在全新的空目录里运行，避免它读到无关文件；提示词里需要的内容要自己写进去。
+    """
+    agy = cli_env.find_bin("agy", "AGY_BIN")
+    if not agy:
+        return {"ok": False, "text": "", "error": _agy_not_found(), "usage": None}
+    cmd = [agy, "--mode", "plan", "--output-format", "json"]
+    if model:
+        cmd += ["--model", model]
+    cmd += ["-p", prompt]
+
+    workdir = tempfile.mkdtemp(prefix="ai-crew-agy-")
+    try:
+        try:
+            result = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True,
+                                    timeout=timeout, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "text": "", "error": f"Antigravity 超时（{timeout} 秒）", "usage": None}
+        except Exception as e:  # noqa: BLE001 - 工具处理不向外抛异常
+            return {"ok": False, "text": "", "error": f"Antigravity 执行出错：{e}", "usage": None}
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+    stderr = filter_stderr(result.stderr)
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        payload = None
+    if isinstance(payload, dict):
+        response = payload.get("response")
+        text = response.strip() if isinstance(response, str) else ""
+        usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else None
+    else:
+        payload = {}
+        text = result.stdout.strip()
+        usage = None
+
+    def fail(error: str) -> dict:
+        return {"ok": False, "text": text, "error": error, "usage": usage}
+
+    if result.returncode != 0:
+        return fail(stderr[-500:] or result.stdout.strip()[:500] or f"退出码 {result.returncode}")
+    status = payload.get("status")
+    if status is not None and status != "SUCCESS":
+        return fail(f"Antigravity 状态为 {status}。{stderr[-500:]}".strip())
+    if not text:
+        denied = payload.get("denied_actions")
+        if isinstance(denied, list) and denied:
+            names = "、".join(str(d.get("display_name", "")) for d in denied if isinstance(d, dict))
+            return fail(f"Antigravity 没有产出：它想使用「{names}」，只读模式不允许。"
+                        "请把需要的内容直接写进提示词，或换一个不需要运行命令的问法。")
+        return fail(f"Antigravity 没有产出。{stderr[-500:]}".strip())
+    return {"ok": True, "text": text, "error": "", "usage": usage}
 
 
 def _doubao_result(args: list[str], prompt: str | None = None) -> dict:
@@ -453,13 +470,14 @@ def _deai_worker(job_id: str, chunks: list[str], model: str | None, effort: str 
 
 @app.list_tools()
 async def list_tools() -> list[types.Tool]:
-    models      = fetch_gemini_models()
-    default     = models[0] if models else DEFAULT_MODEL
+    # 只用写死的清单拼说明，不在列工具时跑 agy（那要 3 秒）；最新清单让调用方用 antigravity_models 查
     model_prop  = {
         "type":        "string",
-        "description": f"Gemini 模型（默认 {default}）",
-        "default":     default,
-        "enum":        models,
+        "description": (
+            "可选。不传就用 Antigravity 的默认模型。常见模型："
+            + "、".join(m for m, _ in KNOWN_AGY_MODELS)
+            + "。最新清单用 antigravity_models 查看。"
+        ),
     }
 
     return [
@@ -613,11 +631,18 @@ async def list_tools() -> list[types.Tool]:
             },
         ),
 
-        # ── 3. Gemini 调研工具（文件落地版）─────────────────────────────────
+        # ── 3. Antigravity 模型清单 ────────────────────────────────────────
         types.Tool(
-            name="gemini_research",
+            name="antigravity_models",
+            description="查询 Antigravity CLI（agy）今天可用的模型号和名称。",
+            inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
+        ),
+
+        # ── 4. Antigravity 调研工具（文件落地版）────────────────────────────
+        types.Tool(
+            name="antigravity_research",
             description=(
-                "【Token 优化】使用 Gemini CLI 进行技术调研。\n"
+                "【Token 优化】使用 Antigravity CLI 进行技术调研。\n"
                 "⚠️  完整报告自动写入 ~/.claude/research/ 文件，\n"
                 "    只返回摘要 + 文件路径，避免 Claude Context 膨胀。\n"
                 "适合：技术选型、架构对比、最佳实践查询。"
@@ -631,7 +656,7 @@ async def list_tools() -> list[types.Tool]:
                     },
                     "output_format": {
                         "type":        "string",
-                        "description": "要求 Gemini 输出的格式提示（追加到 prompt 末尾）",
+                        "description": "要求 Antigravity 输出的格式提示（追加到 prompt 末尾）",
                         "default":     "请在开头用3句话写出 TL;DR 结论，再展开详细分析。",
                     },
                     "output_dir": {
@@ -649,11 +674,11 @@ async def list_tools() -> list[types.Tool]:
             },
         ),
 
-        # ── 4. Gemini 文件分析工具（文件落地版）──────────────────────────────
+        # ── 5. Antigravity 文件分析工具（文件落地版）─────────────────────────
         types.Tool(
-            name="gemini_analyze_file",
+            name="antigravity_analyze_file",
             description=(
-                "【Token 优化】使用 Gemini CLI 分析本地文件。\n"
+                "【Token 优化】使用 Antigravity CLI 分析本地文件。\n"
                 "⚠️  分析结果自动写入 ~/.claude/research/ 文件，只返回摘要。\n"
                 "适合：大文件分析、多文件组合分析、日志解读。"
             ),
@@ -681,11 +706,11 @@ async def list_tools() -> list[types.Tool]:
             },
         ),
 
-        # ── 5. Gemini 文档写作工具（落地指定 .md 文件）──────────────────────
+        # ── 6. Antigravity 文档写作工具（落地指定 .md 文件）─────────────────
         types.Tool(
-            name="gemini_write_doc",
+            name="antigravity_write_doc",
             description=(
-                "【Token 优化】使用 Gemini 生成或更新文档（架构文档、产品手册、技术规范等）。\n"
+                "【Token 优化】使用 Antigravity 生成或更新文档（架构文档、产品手册、技术规范等）。\n"
                 "⚠️  所有输出强制写入指定 .md 文件，Claude 只收到写入确认 + 摘要。\n"
                 "适合：架构设计文档、产品手册、API 文档、会议纪要、技术规范书。"
             ),
@@ -701,7 +726,7 @@ async def list_tools() -> list[types.Tool]:
                         "description": (
                             "目标文件路径（推荐绝对路径，如项目内 docs/architecture.md）。"
                             "若只填文件名，则写入 ~/.claude/docs/。"
-                            "若文件已存在，Gemini 将在 prompt 中附带原内容进行更新。"
+                            "若文件已存在，Antigravity 将在 prompt 中附带原内容进行更新。"
                         ),
                     },
                     "append": {
@@ -731,8 +756,12 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
                                        arguments.get("effort"))
         return [types.TextContent(type="text", text=text)]
 
-    models        = fetch_gemini_models()
-    default_model = models[0] if models else DEFAULT_MODEL
+    if name == "antigravity_models":
+        result = await asyncio.to_thread(list_agy_models)
+        if not result["ok"]:
+            return [types.TextContent(type="text", text=f"❌ {result['error']}")]
+        lines = [f"{model_id} — {title}" for model_id, title in result["models"]]
+        return [types.TextContent(type="text", text="\n".join(lines))]
 
     # ── copilot ────────────────────────────────────────────────────────────
     if name == "copilot":
@@ -747,7 +776,8 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
         else:
             full_prompt = f"{prompt}\n\n代码：\n{code}" if code else prompt
 
-        result = run_command(
+        result = await asyncio.to_thread(
+            run_command,
             [COPILOT_BIN, "--model", model, "--effort", effort,
              "--allow-all-tools", "--silent", "-p", full_prompt],
             timeout=1800,
@@ -791,7 +821,8 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
             + f"\n```\n{code}\n```"
         )
 
-        result = run_command(
+        result = await asyncio.to_thread(
+            run_command,
             [COPILOT_BIN, "--model", model, "--effort", effort,
              "--allow-all-tools", "--silent", "-p", full_prompt],
             timeout=1800,
@@ -893,60 +924,52 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
             f"请调用 novel_deai(job=\"{job_id}\") 轮询；该调用最多等约 20 秒，未完成就再调一次，"
             f"完成后一次性返回整章改写正文。"))]
 
-    # ── gemini_research ────────────────────────────────────────────────────
-    elif name == "gemini_research":
+    # ── antigravity_research ───────────────────────────────────────────────
+    elif name == "antigravity_research":
         prompt        = arguments["prompt"]
         output_format = arguments.get("output_format", "请在开头用3句话写出 TL;DR 结论，再展开详细分析。")
-        model         = arguments.get("model", default_model)
 
         full_prompt = f"{prompt}\n\n{output_format}"
-        result      = run_command(
-            ["gemini", "-m", model, "-p", full_prompt, "--output-format", "text"],
-            timeout=1800,
-        )
-
-        if result["returncode"] != "0" or not result["stdout"]:
-            err = result["stderr"] or "Gemini 返回空内容"
-            return [types.TextContent(type="text", text=f"Gemini 调用失败：{err}")]
+        result      = await asyncio.to_thread(run_agy, full_prompt, arguments.get("model"))
+        if not result["ok"]:
+            return [types.TextContent(type="text", text=f"❌ {result['error']}")]
 
         # 无论输出长短，一律落地文件（调研报告不应撑大 Context）
         out_dir  = _resolve_output_dir(arguments.get("output_dir"), RESEARCH_DIR)
         fname    = _make_filename("research", prompt[:40])
-        out_path = _write_to_file(out_dir, fname, result["stdout"])
-        text     = _format_file_response(out_path, result["stdout"], "gemini_research")
+        out_path = _write_to_file(out_dir, fname, result["text"])
+        text     = _format_file_response(out_path, result["text"], "antigravity_research")
 
         return [types.TextContent(type="text", text=text)]
 
-    # ── gemini_analyze_file ────────────────────────────────────────────────
-    elif name == "gemini_analyze_file":
-        file_path = arguments["file_path"]
+    # ── antigravity_analyze_file ───────────────────────────────────────────
+    elif name == "antigravity_analyze_file":
+        file_path = Path(arguments["file_path"]).expanduser()
         question  = arguments["question"]
-        model     = arguments.get("model", default_model)
 
-        # 将文件引用合并到 -p prompt 中（不能同时用 positional 和 -p）
+        if not file_path.is_absolute():
+            return [types.TextContent(type="text", text="❌ file_path 需要绝对路径")]
+        if not file_path.exists():
+            return [types.TextContent(type="text", text=f"❌ 文件不存在：{file_path}")]
+
+        # 将文件引用合并到 -p prompt 中
         full_prompt = f"@{file_path}\n\n{question}\n\n请在开头用3句话写出核心结论："
-        result = run_command(
-            ["gemini", "-m", model, "-p", full_prompt, "--output-format", "text"],
-            timeout=1800,
-        )
-
-        if result["returncode"] != "0" or not result["stdout"]:
-            err = result["stderr"] or "Gemini 返回空内容"
-            return [types.TextContent(type="text", text=f"Gemini 分析失败：{err}")]
+        result = await asyncio.to_thread(run_agy, full_prompt, arguments.get("model"))
+        if not result["ok"]:
+            return [types.TextContent(type="text", text=f"❌ {result['error']}")]
 
         out_dir  = _resolve_output_dir(arguments.get("output_dir"), RESEARCH_DIR)
-        fname    = _make_filename("analysis", Path(file_path).name)
-        out_path = _write_to_file(out_dir, fname, result["stdout"])
-        text     = _format_file_response(out_path, result["stdout"], "gemini_analyze_file")
+        fname    = _make_filename("analysis", file_path.name)
+        out_path = _write_to_file(out_dir, fname, result["text"])
+        text     = _format_file_response(out_path, result["text"], "antigravity_analyze_file")
 
         return [types.TextContent(type="text", text=text)]
 
-    # ── gemini_write_doc ───────────────────────────────────────────────────
-    elif name == "gemini_write_doc":
+    # ── antigravity_write_doc ──────────────────────────────────────────────
+    elif name == "antigravity_write_doc":
         prompt      = arguments["prompt"]
         output_file = arguments["output_file"]
         append      = arguments.get("append", False)
-        model       = arguments.get("model", default_model)
 
         # 解析目标路径
         out_path = Path(output_file).expanduser()
@@ -966,16 +989,11 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
                 f"（若原文档超过 8000 字符，后续内容已截断，请保持整体结构一致）"
             )
 
-        result = run_command(
-            ["gemini", "-m", model, "-p", full_prompt, "--output-format", "text"],
-            timeout=1800,
-        )
+        result = await asyncio.to_thread(run_agy, full_prompt, arguments.get("model"))
+        if not result["ok"]:
+            return [types.TextContent(type="text", text=f"❌ {result['error']}")]
 
-        if result["returncode"] != "0" or not result["stdout"]:
-            err = result["stderr"] or "Gemini 返回空内容"
-            return [types.TextContent(type="text", text=f"Gemini 文档写作失败：{err}")]
-
-        new_content = result["stdout"]
+        new_content = result["text"]
 
         if append:
             with open(out_path, "a", encoding="utf-8") as f:
@@ -988,7 +1006,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
         total_lines = len(new_content.splitlines())
         summary     = _extract_summary(new_content)
         text = (
-            f"[gemini_write_doc] 文档已{action}（{total_lines} 行）：\n"
+            f"[antigravity_write_doc] 文档已{action}（{total_lines} 行）：\n"
             f"  📄 {out_path}\n\n"
             f"── 文档摘要 ──\n{summary}\n\n"
             f"── Claude：直接引用文件路径，无需读取完整内容 ──"
