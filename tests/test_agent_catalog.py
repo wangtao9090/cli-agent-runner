@@ -134,6 +134,17 @@ class RefreshTests(unittest.TestCase):
         with self.assertRaisesRegex(CatalogError, '可选：deep'):
             cat.prepare(request('antigravity', 'alpha', 'swift'))
 
+    def test_agy_refreshes_before_rejecting_a_missing_variant(self):
+        snapshots = iter([
+            parse_agy('alpha-low\tAlpha Low', ' --effort choices (low|high)'),
+            parse_agy('alpha-low\tAlpha Low\nalpha-high\tAlpha High', ' --effort choices (low|high)'),
+        ])
+        cat = Catalog(self.root, version=lambda *a, **k: '1', probe=lambda *a, **k: next(snapshots))
+        cat.refresh('antigravity')
+        resolved, notes = cat.prepare(request('antigravity', 'alpha', 'high'))
+        self.assertEqual(resolved.model, 'alpha-high')
+        self.assertIn('alpha-high', ''.join(notes))
+
     def test_candidate_outside_catalog_and_unconfirmed_efforts(self):
         cat = Catalog(self.root, version=lambda *a, **k: '1', probe=lambda *a, **k: parse_claude(
             {'models': [{'value': 'example'}]}, candidate=True, efforts=['deep']))

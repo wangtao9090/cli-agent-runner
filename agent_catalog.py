@@ -205,7 +205,7 @@ class Catalog:
             return version, True
 
     @staticmethod
-    def _match(entry, model_id, effort):
+    def _match(entry, model_id, effort, *, require_variant=True):
         if model_id is None:
             return None
         if entry['cli'] == 'antigravity' and effort:
@@ -213,6 +213,8 @@ class Catalog:
                         if m['id'] == f'{model_id}-{level}'}
             if variants:
                 if effort not in variants:
+                    if not require_variant:
+                        return None
                     choices = '、'.join(variants)
                     raise CatalogError(f'模型 {model_id} 没有推理强度 {effort} 的变体，可选：{choices}')
                 return variants[effort]
@@ -243,7 +245,7 @@ class Catalog:
         entry = self._entry(cli)
         version, checked = self._check_version(cli)
         version_changed = checked and version is not None and version != entry['version']
-        if version_changed or (model_id is not None and self._match(entry, model_id, effort) is None):
+        if version_changed or (model_id is not None and self._match(entry, model_id, effort, require_variant=False) is None):
             entry = self._refresh(cli, observed_version=version, before=entry)
         notes = []
         if entry['error']:
