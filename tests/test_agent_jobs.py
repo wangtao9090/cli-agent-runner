@@ -81,6 +81,38 @@ class JobTests(unittest.TestCase):
             with self.subTest(cli=cli, cwd=cwd, mode=mode, session=session), self.assertRaises(ValueError):
                 runner.resolve_request(cli, "继续", str(cwd), mode, None, None, session)
 
+    def test_full_git_probe_failure_never_launches_unlocked_job(self):
+        fake_git = self.fake.parent / "git"
+        fake_git.write_text("#!/bin/sh\necho 'fatal: permission denied' >&2\nexit 128\n")
+        fake_git.chmod(0o700)
+        with patch.dict(os.environ, PATH=str(fake_git.parent) + os.pathsep + os.environ["PATH"]):
+            with self.assertRaisesRegex(ValueError, "Git"):
+                self.launch("full")
+        self.assertFalse(self.data.exists())
+        self.assertFalse(read_calls(self.fake))
+
+    def test_read_succeeds_in_plain_directory(self):
+        set_behavior(self.fake, last_message="完成")
+        self.assertEqual(runner.wait_job(self.launch("read", cwd=self.root), 10)["state"], "done")
+
+    def test_opaque_tokens_filtered_from_logs_and_results(self):
+        secrets = {"accessTokens": ["opaque-access"], "refresh_tokens": {"value": "opaque-refresh"},
+                   "customTokenCount": "opaque-custom", "completion_tokens": {"value": "opaque-nested"},
+                   "total_tokens": ["opaque-list"], "thinkingTokens": "opaque-thinking"}
+        usage = {"input_tokens": 7, "outputTokens": 4, "cachedContentTokenCount": 3, **secrets}
+        usage_event = {"type": "turn.completed", "usage": usage}
+        set_behavior(self.fake, events=[usage_event], last_message="ok", stderr=json.dumps(secrets))
+        status = runner.wait_job(self.launch("read"), 10)
+        self.assertEqual(status["result"]["usage"], {"input_tokens": 7, "outputTokens": 4, "cachedContentTokenCount": 3})
+        self.assertNotIn("opaque-", runner.format_status(status))
+        for file in self.data.rglob("*"):
+            if file.is_file():
+                self.assertNotIn(b"opaque-", file.read_bytes(), file)
+        redactor = runner.Redactor({})
+        self.assertNotIn("opaque-", redactor.text('登录错误：refresh_tokens={"r": "opaque-value"}'))
+        self.assertEqual(redactor.clean({"input_tokens": 7, "accessTokens": 19}), {})
+        self.assertEqual(redactor.clean({"usage": {"input_tokens": True, "output_tokens": -3}}), {"usage": {}})
+
     def test_timeout_and_cancel_keep_side_effects(self):
         for name, seconds in [("cancelled", "30"), ("timeout", "2")]:
             with self.subTest(name=name), patch.dict(os.environ, AI_CREW_TIMEOUT=seconds):

@@ -22,10 +22,22 @@ _PRIVATE_FIELD = re.compile(r"^(?:account(?:id|info|uuid)?|user(?:id|uuid|email)
                             r"org(?:anization)?(?:id|uuid|name)?|oauthAccount|accountEmail|user|subscriptionType|billing(?:type|info)|apiKeySource)$", re.I)
 _TOKEN = re.compile(r"\b(?:sk-[\w-]{12,}|gh[pousr]_[\w-]{12,}|github_pat_[\w-]+|"
                     r"AIza[\w-]{24,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)\b")
-_INLINE = re.compile(r'(?i)(\b(?:bearer\s+|(?:api[_-]?key|(?:access|refresh)[_-]?token|password|'
+_INLINE = re.compile(r'(?i)(\b(?:bearer\s+|(?:api[_-]?key|(?:access|refresh)[_-]?tokens?|password|'
                      r'account[_-]?id|user[_-]?id|email|organization[_-]?id)["\x27]?\s*[:=]\s*["\x27]?))'
                      r'[^\s,"\x27}\]]+')
+# 某些 CLI 把整个凭据集合嵌入非 JSON 错误行，此时无法逐字段信任其内容。
+_TOKEN_BUNDLE = re.compile(r"""(?i)(\b(?:access|refresh)[_-]?tokens?["']?\s*[:=]\s*)[\[{][^\n]*""")
 _PROXY = re.compile(r"(://)[^/\s@]+:[^/\s@]+@")
+
+
+# 仅在明确的用量对象内保留原生 CLI 用到的非负整数计数。
+_USAGE_CONTAINERS = {"usage", "modelusage", "usagemetadata"}
+_TOKEN_COUNTS = {
+    "inputtokens", "outputtokens", "totaltokens", "cachedtokens", "cachedinputtokens",
+    "cachecreationinputtokens", "cachereadinputtokens", "prompttokens", "completiontokens",
+    "reasoningtokens", "thinkingtokens", "prompttokencount", "candidatestokencount",
+    "cachedcontenttokencount", "thoughttokencount", "thoughtstokencount", "totaltokencount",
+}
 
 
 def child_env(spec: LaunchSpec) -> dict[str, str]:
@@ -41,15 +53,24 @@ class Redactor:
     def text(self, text: str) -> str:
         for secret in self.values:
             text = text.replace(secret, "[已隐藏]")
+        text = _TOKEN_BUNDLE.sub(r"\1…", text)
         return _INLINE.sub(r"\1[已隐藏]", _TOKEN.sub("[已隐藏]", _PROXY.sub(r"\1[已隐藏]@", text)))
 
-    def clean(self, value):
+    def clean(self, value, *, in_usage=False):
         if isinstance(value, dict):
-            return {self.text(key): self.clean(item) for key, item in value.items()
-                    if not (_PRIVATE_FIELD.fullmatch(key.replace("_", "").replace("-", "")) or
-                            (_CREDENTIAL.search(key) and not key.endswith(("tokens", "Tokens", "TokenCount"))))}
+            safe = {}
+            for key, item in value.items():
+                field = key.replace("_", "").replace("-", "").lower()
+                if _PRIVATE_FIELD.fullmatch(field):
+                    continue
+                if _CREDENTIAL.search(key):
+                    if in_usage and field in _TOKEN_COUNTS and type(item) is int and item >= 0:
+                        safe[key] = item
+                    continue
+                safe[self.text(key)] = self.clean(item, in_usage=in_usage or field in _USAGE_CONTAINERS)
+            return safe
         if isinstance(value, list):
-            return [self.clean(item) for item in value]
+            return [self.clean(item, in_usage=in_usage) for item in value]
         return self.text(value) if isinstance(value, str) else value
 
     def line(self, raw: bytes) -> str:
