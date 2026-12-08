@@ -18,6 +18,7 @@ class AcpClient:
         self.stdin = stdin
         self.stdout = stdout
         self.session: str | None = None
+        self.approvals_ready = False
         self.answer: list[str] = []
         self.request_id = 0
 
@@ -28,7 +29,8 @@ class AcpClient:
     def _permission(self, params: dict) -> dict:
         tool = params.get("toolCall")
         is_read = (
-            self.session is not None
+            self.approvals_ready
+            and self.session is not None
             and params.get("sessionId") == self.session
             and isinstance(tool, dict)
             and tool.get("kind") == "read"
@@ -103,6 +105,7 @@ class AcpClient:
             capabilities = start.get("agentCapabilities")
             if not isinstance(capabilities, dict) or capabilities.get("loadSession") is not True:
                 raise AcpError("当前豆包 ACP 不支持重新加载会话")
+            self.session = session
             opened = self.call("session/load", {**params, "sessionId": session})
             loaded_id = opened.get("sessionId", session)
         else:
@@ -116,6 +119,9 @@ class AcpClient:
         if session is None and not isinstance(modes, dict):
             raise AcpError("豆包 ACP 未报告新会话的默认审批模式")
         self.session = loaded_id
+        # 恢复响应可以为空。每次发任务书前都由原生端确认回到默认审批模式。
+        self.call("session/set_mode", {"sessionId": loaded_id, "modeId": "default"})
+        self.approvals_ready = True
         return self.call("session/prompt", {
             "sessionId": loaded_id,
             "prompt": [{"type": "text", "text": prompt}],

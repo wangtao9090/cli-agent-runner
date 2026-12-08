@@ -1,6 +1,7 @@
 """统一派发适配器的参数、结果协议及假 CLI 测试。"""
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 from helpers import make_fake_cli, read_calls, set_behavior
 from agent_adapters import get_adapter
+from agent_adapters.doubao_acp import AcpClient, AcpError
 from agent_types import AdapterError, Request
 
 
@@ -311,6 +313,10 @@ if opened["method"] == "session/load":
 else:
     assert opened["method"] == "session/new"
     reply(opened["id"], {"sessionId": "session-id", "modes": {"currentModeId": "default"}})
+mode = receive()
+assert mode["method"] == "session/set_mode"
+assert mode["params"] == {"sessionId": "session-id", "modeId": "default"}
+reply(mode["id"], {})
 prompt = receive()
 assert prompt["method"] == "session/prompt"
 assert prompt["params"]["prompt"] == [{"type": "text", "text": "任务书包含 空格\n第二行"}]
@@ -338,6 +344,26 @@ reply(prompt["id"], {"stopReason": "end_turn"})
                 self.assertEqual(result.answer, "本次答复")
                 self.assertEqual(result.session_id, "session-id")
                 self.assertIsNone(result.usage)
+
+
+    def test_acp_does_not_prompt_if_resumed_permission_cannot_be_verified(self):
+        init = {"id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}}
+        alternatives = (
+            [{"id": 2, "result": {"modes": {"currentModeId": "bypass_permissions"}}}],
+            [{"method": "session/update", "params": {"sessionId": "session-id",
+              "update": {"sessionUpdate": "current_mode_update", "currentModeId": "bypass_permissions"}}}],
+            [{"id": 2, "result": {}}, {"id": 3, "error": {"message": "无权修改权限模式"}}],
+        )
+        for events in alternatives:
+            with self.subTest(events=events):
+                sent = io.StringIO()
+                output = io.StringIO("\n".join(map(json.dumps, [init, *events])))
+                client = AcpClient(sent, output)
+                with self.assertRaises(AcpError):
+                    client.turn(str(self.cwd), self.request.prompt, "session-id")
+                self.assertTrue(any(json.loads(line)["method"] == "session/load"
+                                    for line in sent.getvalue().splitlines()))
+                self.assertNotIn("session/prompt", sent.getvalue())
 
 
 class ClaudeTests(AdapterTests):
