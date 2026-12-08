@@ -38,6 +38,11 @@ with open(here / "calls.jsonl", "a", encoding="utf-8") as f:
         "env_keys": env_keys,
     }, ensure_ascii=False) + "\n")
 
+if behavior.get("child_sleep"):
+    import subprocess
+    child = subprocess.Popen(["sleep", str(behavior["child_sleep"])])
+    (here / "child.pid").write_text(str(child.pid), encoding="utf-8")
+
 for rel, content in (behavior.get("write_files") or {}).items():
     target = Path(os.getcwd()) / rel
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -81,7 +86,9 @@ def set_behavior(fake: Path, **behavior) -> None:
 
     可用的键：sleep（秒）、exit_code、stdout（原样输出的字符串）、stderr、
     events（逐行输出成 JSON 的对象列表）、last_message（写进 -o 后面那个文件；
-    None 表示不写）、write_files（{相对路径: 内容}，写在假命令的当前目录下）。
+    None 表示不写）、write_files（{相对路径: 内容}，写在假命令的当前目录下）、
+    child_sleep（秒；先起一个 sleep 子进程，不另起进程组，进程号写到假命令旁边的 child.pid，
+    用来模拟"包装脚本带着一个真正干活的子进程"）。
     """
     path = Path(fake).parent / "behavior.json"
     path.write_text(json.dumps(behavior, ensure_ascii=False), encoding="utf-8")
