@@ -6,12 +6,12 @@ import tomllib
 from pathlib import Path
 
 from agent_types import CliResult, LaunchSpec, Request
+from cli_env import provider_env_keys
 
 from .common import error_message, executable, exit_error, model_name, nonempty, output_events, read_output, token_usage, validate
 
 display_name = "Codex"
 _SANDBOX = {"read": "read-only", "write": "workspace-write", "full": "danger-full-access"}
-_ENV_KEYS = ("CODEX_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY")
 
 
 def default_model() -> str | None:
@@ -57,7 +57,7 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     if request.session is not None:
         argv.append(request.session)
     argv.append("-")
-    return LaunchSpec(argv, request.prompt.encode("utf-8"), _ENV_KEYS, env_overrides)
+    return LaunchSpec(argv, request.prompt.encode("utf-8"), provider_env_keys("codex"), env_overrides)
 
 
 def parse_result(job_dir: Path, exit_code: int) -> CliResult:

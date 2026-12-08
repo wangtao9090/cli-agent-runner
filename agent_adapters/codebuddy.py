@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from agent_types import AdapterError, CliResult, LaunchSpec, Request
+from cli_env import provider_env_keys
 
 from .common import executable, parse_result_event, validate
 
@@ -30,7 +31,7 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
         argv += ["--effort", request.effort]
     if request.session is not None:
         argv += ["--resume", request.session]
-    return LaunchSpec(argv, request.prompt.encode("utf-8"), (), dict(_ENV_OVERRIDES))
+    return LaunchSpec(argv, request.prompt.encode("utf-8"), provider_env_keys("codebuddy"), dict(_ENV_OVERRIDES))
 
 
 def parse_result(job_dir: Path, exit_code: int) -> CliResult:

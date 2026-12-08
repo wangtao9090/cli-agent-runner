@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from agent_types import AdapterError, CliResult, LaunchSpec, Request
+from cli_env import provider_env_keys
 
 from .common import executable, parse_result_event, validate
 
@@ -30,7 +31,7 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
         argv += ["--session" if request.mode == "read" else "--resume", request.session]
     if request.mode == "full":
         argv += ["-p", "-"]
-    return LaunchSpec(argv, request.prompt.encode("utf-8"), (), {})
+    return LaunchSpec(argv, request.prompt.encode("utf-8"), provider_env_keys("doubao"), {})
 
 
 def parse_result(job_dir: Path, exit_code: int) -> CliResult:

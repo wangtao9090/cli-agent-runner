@@ -21,6 +21,21 @@ EXTRA_PATH_DIRS: tuple[str, ...] = (
 )
 
 
+# 派发和目录探测必须使用同一套提供方身份。Claude Code 只读本机登录。
+_PROVIDER_ENV_KEYS = {
+    "codex": ("CODEX_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"),
+    "copilot": ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "COPILOT_HOME"),
+    "codebuddy": (
+        "CODEBUDDY_API_KEY", "CODEBUDDY_AUTH_TOKEN", "CODEBUDDY_BASE_URL",
+        "CODEBUDDY_INTERNET_ENVIRONMENT", "CODEBUDDY_CONFIG_DIR",
+    ),
+}
+
+
+def provider_env_keys(cli: str) -> tuple[str, ...]:
+    return _PROVIDER_ENV_KEYS.get(cli, ())
+
+
 def normalized_path(path: str | None = None) -> str:
     """返回补全后的 PATH：保持原有顺序，把缺的常见目录追加到末尾，去重、去空项。"""
     if path is None:

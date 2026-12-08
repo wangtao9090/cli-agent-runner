@@ -15,6 +15,8 @@ from unittest.mock import patch
 from helpers import make_fake_cli, read_calls, set_behavior
 from agent_adapters import get_adapter
 from agent_adapters.doubao_acp import AcpClient, AcpError
+from agent_job_io import child_env
+from agent_probes import _Commands
 from agent_types import AdapterError, Request
 
 
@@ -52,6 +54,38 @@ class AdapterTests(unittest.TestCase):
                 stdout=stdout, stderr=stderr, check=False,
             )
         return self.adapter.parse_result(self.job, child.returncode)
+
+
+class EnvironmentIdentityTests(unittest.TestCase):
+    def test_probe_and_dispatch_use_same_provider_keys(self):
+        provider_keys = {
+            "codex": {"CODEX_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"},
+            "copilot": {"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "COPILOT_HOME"},
+            "codebuddy": {"CODEBUDDY_API_KEY", "CODEBUDDY_AUTH_TOKEN", "CODEBUDDY_BASE_URL",
+                          "CODEBUDDY_INTERNET_ENVIRONMENT", "CODEBUDDY_CONFIG_DIR"},
+            "claude": set(),
+            "antigravity": set(),
+            "doubao": set(),
+        }
+        blocked = {"ANTHROPIC_BASE_URL", "CLAUDE_CODE_SESSION", "UNRELATED_SECRET"}
+        provider_vars = set().union(*provider_keys.values(), blocked)
+        credentials = dict.fromkeys(provider_vars, "fake-test-value")
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            for cli, expected in provider_keys.items():
+                with self.subTest(cli=cli):
+                    name = "agy" if cli == "antigravity" else cli
+                    fake = make_fake_cli(base / cli, name)
+                    options = {**credentials, f"{name.upper()}_BIN": str(fake), "HTTPS_PROXY": "fake-proxy"}
+                    with patch.dict(os.environ, options):
+                        probe = _Commands(cli, str(base), 10, None)
+                        spec = get_adapter(cli).build_launch(Request(cli, "测试", base, "read"), base)
+                        dispatch = child_env(spec)
+                    self.assertEqual(set(spec.env_keys), expected)
+                    self.assertEqual(set(probe.env) & provider_vars, expected)
+                    self.assertEqual(set(dispatch) & provider_vars, expected)
+                    self.assertIn("HTTPS_PROXY", probe.env)
+                    self.assertIn("HTTPS_PROXY", dispatch)
 
 
 class CodexTests(AdapterTests):

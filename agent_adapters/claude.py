@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from agent_types import CliResult, LaunchSpec, Request
+from cli_env import provider_env_keys
 
 from .common import executable, parse_result_event, validate
 
@@ -51,7 +52,7 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
         argv += ["--effort", request.effort]
     if request.session is not None:
         argv += ["--resume", request.session]
-    return LaunchSpec(argv, request.prompt.encode("utf-8"), (), {"DISABLE_AUTOUPDATER": "1"})
+    return LaunchSpec(argv, request.prompt.encode("utf-8"), provider_env_keys("claude"), {"DISABLE_AUTOUPDATER": "1"})
 
 
 def parse_result(job_dir: Path, exit_code: int) -> CliResult:

@@ -16,18 +16,12 @@ from typing import TypedDict, NotRequired
 from agent_adapters import CLI_NAMES
 from agent_adapters.common import effort_name, model_name
 from agent_types import AdapterError
-from cli_env import find_bin, normalized_path
+from cli_env import find_bin, normalized_path, provider_env_keys
 
 CLIS = CLI_NAMES
 COMMON_ENV = ('HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM',
               'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
               'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy')
-CLI_ENV = {
-    'codex': ('CODEX_HOME', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_API_KEY'),
-    'copilot': ('COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', 'COPILOT_HOME'),
-    'codebuddy': ('CODEBUDDY_API_KEY', 'CODEBUDDY_AUTH_TOKEN', 'CODEBUDDY_BASE_URL',
-                  'CODEBUDDY_INTERNET_ENVIRONMENT', 'CODEBUDDY_CONFIG_DIR'),
-}
 
 
 class Model(TypedDict):
@@ -199,7 +193,7 @@ class _Commands:
         self.cwd = cwd
         self.end = time.monotonic() + timeout
         self.stop = stop
-        self.env = {k: os.environ[k] for k in (*COMMON_ENV, *CLI_ENV.get(cli, ())) if k in os.environ}
+        self.env = {k: os.environ[k] for k in (*COMMON_ENV, *provider_env_keys(cli)) if k in os.environ}
         self.env.update(PATH=normalized_path(), TMPDIR=cwd, NO_COLOR='1', DISABLE_AUTOUPDATER='1')
         if cli == 'codebuddy':
             self.env['CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS'] = '1'

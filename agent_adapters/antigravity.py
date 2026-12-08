@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from agent_types import AdapterError, CliResult, LaunchSpec, Request
+from cli_env import provider_env_keys
 
 from .common import error_message, executable, exit_error, nonempty, output_events, read_output, token_usage, validate
 
@@ -29,7 +30,7 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     if "\0" in request.prompt:
         raise AdapterError("Antigravity 的任务书参数不能包含 NUL")
     argv += ["-p", request.prompt]
-    return LaunchSpec(argv, None, (), {})
+    return LaunchSpec(argv, None, provider_env_keys("antigravity"), {})
 
 
 def parse_result(job_dir: Path, exit_code: int) -> CliResult:

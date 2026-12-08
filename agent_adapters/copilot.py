@@ -4,11 +4,11 @@ from __future__ import annotations
 from pathlib import Path
 
 from agent_types import CliResult, LaunchSpec, Request
+from cli_env import provider_env_keys
 
 from .common import error_message, executable, exit_error, nonempty, output_events, read_output, token_usage, validate
 
 display_name = "Copilot"
-_ENV_KEYS = ("GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN")
 
 
 def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
@@ -30,7 +30,7 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
         argv += ["--reasoning-effort", request.effort]
     if request.session is not None:
         argv.append(f"--resume={request.session}")
-    return LaunchSpec(argv, request.prompt.encode("utf-8"), _ENV_KEYS, {})
+    return LaunchSpec(argv, request.prompt.encode("utf-8"), provider_env_keys("copilot"), {})
 
 
 def parse_result(job_dir: Path, exit_code: int) -> CliResult:
