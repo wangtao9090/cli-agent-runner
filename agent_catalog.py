@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import fcntl
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -127,8 +129,19 @@ class Catalog:
 
     def _refresh(self, cli, stop=None, observed_version=None, before=None):
         self._check_cli(cli)
-        if before is None:
-            before = self._entry(cli)
+        try:
+            if before is None:
+                before = self._entry(cli)
+            return self._refresh_locked(cli, stop, observed_version, before)
+        except OSError as exc:
+            if stop is not None and stop.is_set():
+                raise ProbeError('服务关闭，目录查询已取消') from exc
+            code = errno.errorcode.get(exc.errno, 'IO')
+            error = f'目录缓存读写失败（{code}）'
+            logging.getLogger(__name__).warning('%s %s', cli, error)
+            return {**(before or _unknown(cli)), 'last_attempt': time.time(), 'error': error}
+
+    def _refresh_locked(self, cli, stop, observed_version, before):
         # 同 CLI 用独立文件锁。拿锁前后比较最近尝试，跨线程和跨 MCP 进程均能复用在途查询。
         with self._lock('catalog-' + cli, stop):
             entry = self._entry(cli)
@@ -195,6 +208,14 @@ class Catalog:
     def _match(entry, model_id, effort):
         if model_id is None:
             return None
+        if entry['cli'] == 'antigravity' and effort:
+            variants = {level: m for m in entry['models'] for level in (m['efforts'] or [])
+                        if m['id'] == f'{model_id}-{level}'}
+            if variants:
+                if effort not in variants:
+                    choices = '、'.join(variants)
+                    raise CatalogError(f'模型 {model_id} 没有推理强度 {effort} 的变体，可选：{choices}')
+                return variants[effort]
         for field in ('id', 'resolved_model'):
             match = next((m for m in entry['models'] if model_id == m.get(field)), None)
             if match:
@@ -206,15 +227,14 @@ class Catalog:
                 raise CatalogError(f'豆包目录有多个模型名为 {model_id}，请指定模型 ID：{choices}')
             if matches:
                 return matches[0]
-        if entry['cli'] == 'antigravity' and effort:
-            return next((m for m in entry['models'] if m['id'] == f'{model_id}-{effort}'), None)
         return None
 
     def prepare(self, request):
         cli, model_id, effort = request.cli, request.model, request.effort
         self._check_cli(cli)
         try:
-            if model_id is not None:
+            # 豆包公开的显示名可含全角标点，仅在精确匹配后使用其安全 ID。
+            if model_id is not None and cli != 'doubao':
                 model_name(model_id)
             if effort is not None:
                 effort_name(effort)
@@ -222,16 +242,24 @@ class Catalog:
             raise CatalogError(str(exc)) from exc
         entry = self._entry(cli)
         version, checked = self._check_version(cli)
-        missing = model_id is not None and self._match(entry, model_id, effort) is None
-        if missing or (checked and version is not None and version != entry['version']):
+        version_changed = checked and version is not None and version != entry['version']
+        if version_changed or (model_id is not None and self._match(entry, model_id, effort) is None):
             entry = self._refresh(cli, observed_version=version, before=entry)
         notes = []
         if entry['error']:
             notes.append(('沿用上次成功目录，' if entry['last_success'] else '') + '最近刷新失败：' + entry['error'])
+        selected = self._match(entry, entry['default_model'] if model_id is None else model_id, effort)
+        if cli == 'doubao' and model_id is not None:
+            try:
+                safe_id = model_name(selected['id'] if selected else model_id)
+            except AdapterError as exc:
+                raise CatalogError(str(exc)) from exc
+            if safe_id != model_id:
+                request = replace(request, model=safe_id)
+                notes.append(f'豆包模型 {model_id} 对应目录 ID {safe_id}')
         if entry['coverage'] == 'unknown':
             notes.append('目录未知，模型和推理强度交由 CLI 判断')
             return request, notes
-        selected = self._match(entry, model_id or entry['default_model'], effort)
         if model_id and selected is None:
             if entry['coverage'] == 'account':
                 choices = '、'.join(m['id'] for m in entry['models'])

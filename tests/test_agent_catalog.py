@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import json
 import multiprocessing
 import os
@@ -9,16 +10,16 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from helpers import make_fake_cli, read_calls, set_behavior
+from agent_types import Request
 from agent_catalog import Catalog, CatalogError
 from agent_probes import CLIS, ProbeError, parse_acp, parse_copilot, parse_codex, parse_claude, parse_doubao, parse_agy, probe_catalog
 
 
 def request(cli, model=None, effort=None):
-    return SimpleNamespace(cli=cli, model=model, effort=effort)
+    return Request(cli, '测试', Path.cwd(), 'read', model=model, effort=effort)
 
 
 def sample(model='alpha'):
@@ -109,13 +110,29 @@ class RefreshTests(unittest.TestCase):
 
     def test_doubao_accepts_exact_names_prefers_ids_and_reports_ambiguity(self):
         rows = [{'id': mid, 'name': name, 'efforts': ['swift']} for mid, name in (
-            ('blue', '公开模型'), ('red', '同名'), ('black', '同名'), ('white', 'blue'))]
+            ('blue', '甲（预览）'), ('red', '同名'), ('black', '同名'), ('white', 'blue'))]
         cat = Catalog(self.root, version=lambda *a, **k: '1', probe=lambda *a, **k: parse_doubao({'models': rows}))
         cat.refresh('doubao')
-        self.assertEqual(cat.validate(request('doubao', '公开模型', 'swift')), [])
+        resolved, notes = cat.prepare(request('doubao', '甲（预览）', 'swift'))
+        self.assertEqual(resolved.model, 'blue')
+        self.assertIn('甲（预览）', ''.join(notes))
+        for bad in ('不存在（预览）', '--flag', ''):
+            with self.assertRaisesRegex(CatalogError, '格式'):
+                cat.prepare(request('doubao', bad))
+
         self.assertEqual(cat.validate(request('doubao', 'blue', 'swift')), [])
         with self.assertRaisesRegex(CatalogError, 'red、black'):
             cat.validate(request('doubao', '同名', 'swift'))
+
+    def test_agy_family_variants_take_precedence_over_unsuffixed_model(self):
+        native = parse_agy('alpha\tAlpha\nalpha-deep\tAlpha Deep\nbeta-swift\tBeta Swift',
+                           ' --effort choices (deep|swift)')
+        cat = Catalog(self.root, version=lambda *a, **k: '1', probe=lambda *a, **k: native)
+        cat.refresh('antigravity')
+        self.assertEqual(cat.prepare(request('antigravity', 'alpha', 'deep'))[0].model, 'alpha-deep')
+        self.assertEqual(cat.prepare(request('antigravity', 'alpha'))[0].model, 'alpha')
+        with self.assertRaisesRegex(CatalogError, '可选：deep'):
+            cat.prepare(request('antigravity', 'alpha', 'swift'))
 
     def test_candidate_outside_catalog_and_unconfirmed_efforts(self):
         cat = Catalog(self.root, version=lambda *a, **k: '1', probe=lambda *a, **k: parse_claude(
@@ -335,6 +352,47 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
                         task.cancel()
                         with self.assertRaises(asyncio.CancelledError):
                             await task
+
+    async def test_disk_full_keeps_previous_entry_and_next_scheduled_refresh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            moment = [100]
+            model_id = ['old']
+            sleeps = asyncio.Queue()
+            wake = asyncio.Event()
+            async def sleep(delay):
+                await sleeps.put(delay)
+                await wake.wait()
+                wake.clear()
+            cat = Catalog(directory, version=lambda *a, **k: '1', probe=lambda *a, **k: sample(model_id[0]),
+                          sleep=sleep, monotonic=lambda: moment[0])
+            old = cat.refresh('codex')
+            model_id[0] = 'new'
+            replace_file = os.replace
+            def fail_codex(src, dst):
+                content = json.loads(Path(src).read_bytes())
+                if content.get('codex', {}).get('models', [{}])[0].get('id') == 'new':
+                    raise OSError(errno.ENOSPC, 'disk full')
+                return replace_file(src, dst)
+            with self.assertLogs('agent_catalog', level='WARNING') as log:
+                with patch('agent_catalog.os.replace', side_effect=fail_codex):
+                    failed = cat.refresh('codex')
+                    self.assertEqual(failed['models'], old['models'])
+                    self.assertIn('ENOSPC', failed['error'])
+                    task = asyncio.create_task(cat.run_periodic())
+                    try:
+                        self.assertEqual(await asyncio.wait_for(sleeps.get(), 5), 86400)
+                        self.assertEqual(cat.list('codex')[0], old)
+                        self.assertEqual([e['models'][0]['id'] for e in cat.list() if e['cli'] != 'codex'], ['new'] * 5)
+                        model_id[0] = 'recovered'
+                        moment[0] += 86400
+                        wake.set()
+                        self.assertEqual(await asyncio.wait_for(sleeps.get(), 5), 86400)
+                        self.assertEqual([e['models'][0]['id'] for e in cat.list()], ['recovered'] * 6)
+                    finally:
+                        task.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await task
+                self.assertTrue(any('ENOSPC' in message for message in log.output))
 
     async def test_shutdown_stops_pending_probes(self):
         with tempfile.TemporaryDirectory() as directory:
