@@ -59,7 +59,7 @@ def parse_result(job_dir: Path, exit_code: int) -> CliResult:
         code = terminal.get("exitCode")
         if type(code) is int and code != 0:
             error = error_message(terminal.get("error")) or error or f"Copilot 报告任务退出码 {code}"
-        elif code != 0:
+        elif type(code) is not int:
             error = error or "Copilot 的结束事件缺少有效退出码"
     else:
         error = error or (raw if not events and raw else None)

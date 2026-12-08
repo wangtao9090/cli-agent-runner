@@ -86,6 +86,4 @@ def parse_result(job_dir: Path, exit_code: int) -> CliResult:
         error = exit_error(job_dir, exit_code, error)
     elif not failed and answer is None:
         error = error or nonempty(read_output(job_dir / "stderr.log")) or "Codex 没有返回最终答复"
-    elif not failed:
-        error = None
     return CliResult(answer, session, usage, error)

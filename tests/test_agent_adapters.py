@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -240,10 +241,9 @@ class DoubaoTests(AdapterTests):
     bin_name = "doubao"
     bin_env = "DOUBAO_BIN"
 
-    def test_full_flags_stdin_and_unsafe_modes(self):
-        for mode in ("read", "write"):
-            with self.subTest(mode=mode), self.assertRaisesRegex(AdapterError, f"{mode} 档暂不可用"):
-                self.launch(mode=mode)
+    def test_full_flags_stdin_and_write_rejection(self):
+        with self.assertRaisesRegex(AdapterError, "write 档暂不可用"):
+            self.launch(mode="write")
         full = self.launch(mode="full")
         self.assertEqual(full.argv[1:3], ["-C", str(self.cwd)])
         self.assertEqual(full.argv[-2:], ["-p", "-"])
@@ -276,6 +276,68 @@ class DoubaoTests(AdapterTests):
         self.assertEqual(result.error, "model unavailable")
         self.assertIn("bad credentials", self.run_fake(spec, exit_code=1, stderr="bad credentials").error)
         self.assertIsNotNone(self.run_fake(spec, stdout="{bad JSON").error)
+
+
+    def test_acp_read_and_resume_use_typed_permissions(self):
+        self.fake.write_text(f"#!{sys.executable}\n" + r'''
+import json
+import sys
+from pathlib import Path
+
+def receive():
+    return json.loads(sys.stdin.readline())
+
+def reply(ident, result):
+    send({"id": ident, "result": result})
+
+def send(message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+
+def update(text):
+    send({"method": "session/update", "params": {"sessionId": "session-id",
+          "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+
+assert sys.argv[1:] == ["acp", "serve", "--model", "123456", "--effort", "high"]
+init = receive()
+assert init["method"] == "initialize" and init["params"]["clientInfo"]["name"] == "AI Crew"
+assert init["params"]["clientCapabilities"]["terminal"] is False
+reply(init["id"], {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}})
+opened = receive()
+assert opened["params"]["cwd"] == str(Path.cwd()) and opened["params"]["mcpServers"] == []
+if opened["method"] == "session/load":
+    assert opened["params"]["sessionId"] == "session-id"
+    update("以前的答复")
+    reply(opened["id"], {})
+else:
+    assert opened["method"] == "session/new"
+    reply(opened["id"], {"sessionId": "session-id", "modes": {"currentModeId": "default"}})
+prompt = receive()
+assert prompt["method"] == "session/prompt"
+assert prompt["params"]["prompt"] == [{"type": "text", "text": "任务书包含 空格\n第二行"}]
+options = [{"kind": "allow_once", "optionId": "allow"}, {"kind": "reject_once", "optionId": "deny"}]
+for ident, kind in enumerate(("execute", "edit", "read", None), 20):
+    send({"id": ident, "method": "session/request_permission",
+          "params": {"sessionId": "session-id", "toolCall": {"kind": kind}, "options": options}})
+    result = receive()
+    assert result["result"]["outcome"]["optionId"] == ("allow" if kind == "read" else "deny")
+send({"id": 30, "method": "terminal/create", "params": {"sessionId": "session-id"}})
+assert receive()["error"]["code"] == -32601
+update("本次")
+update("答复")
+reply(prompt["id"], {"stopReason": "end_turn"})
+'''.lstrip(), encoding="utf-8")
+        for session in (None, "session-id"):
+            with self.subTest(session=session):
+                spec = self.launch(model="123456", effort="high", session=session)
+                self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", spec.argv)
+                with (self.job / "events.jsonl").open("wb") as stdout, (self.job / "stderr.log").open("wb") as stderr:
+                    run = subprocess.run(spec.argv, input=spec.stdin, cwd=self.cwd,
+                                         stdout=stdout, stderr=stderr, timeout=10, check=False)
+                result = self.adapter.parse_result(self.job, run.returncode)
+                self.assertIsNone(result.error, (self.job / "stderr.log").read_text())
+                self.assertEqual(result.answer, "本次答复")
+                self.assertEqual(result.session_id, "session-id")
+                self.assertIsNone(result.usage)
 
 
 class ClaudeTests(AdapterTests):
