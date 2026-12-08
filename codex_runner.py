@@ -42,6 +42,9 @@ DEFAULT_EFFORT = "medium"
 DEFAULT_WAIT_SEC = 30
 MAX_WAIT_SEC = 1500
 SANDBOX_BY_MODE = {"read": "read-only", "write": "workspace-write"}
+DEFAULT_MODE = "write"  # 调用方没写 mode 时按写入跑；不改文件的任务要显式传 read
+# 默认写入时，写入模式的报错都带上这句，告诉调用方怎么改成只读
+_READ_HINT = "（mode 默认是 write；不改文件的任务请传 mode=\"read\"）"
 
 # 传给子进程的环境变量白名单，其余一律不带
 ENV_KEEP = ("HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
@@ -171,8 +174,10 @@ NOTES: 需要调用方知道的事；没有就写 none
 """
 
 _MODE_LINES = {
-    "read": "当前是只读沙箱：只做分析和回答，不要修改任何文件。",
-    "write": "当前沙箱只允许改动工作目录内的文件，没有网络：直接修改文件完成任务，并运行任务书要求的测试。",
+    "read": "当前是只读沙箱，不要修改任何文件：任务要的成果（分析、方案、代码、文稿）直接完整写在回复里，由调用方保存。",
+    "write": ("当前沙箱只允许改动工作目录内的文件，以及环境变量 $TMPDIR 指向的本任务临时目录；"
+              "/tmp 不可写，也没有网络，临时文件一律放进 $TMPDIR。"
+              "直接修改文件完成任务，并运行任务书要求的测试。"),
 }
 
 
@@ -268,10 +273,10 @@ def check_write_target(cwd: Path) -> Path:
     """
     home = Path.home().resolve()
     if cwd == Path(cwd.anchor) or cwd == home or cwd in home.parents:
-        raise CodexError(f"写模式不允许把 {cwd} 当工作目录：请指定具体的项目目录")
+        raise CodexError(f"写模式不允许把 {cwd} 当工作目录：请指定具体的项目目录{_READ_HINT}")
     top = _git_toplevel(cwd)
     if top is None:
-        raise CodexError(f"写模式要求工作目录在 git 仓库里（改动靠 git 追踪）：{cwd}")
+        raise CodexError(f"写模式要求工作目录在 git 仓库里（改动靠 git 追踪）：{cwd}{_READ_HINT}")
     return top
 
 
@@ -490,7 +495,7 @@ def acquire_lock(top: Path, job_id: str) -> None:
             holder_dir = jobs_dir().absolute() / holder
             if _quick_state(holder_dir) == "running":
                 raise CodexError(f"该仓库已有写入任务在运行：{holder}。等它结束，"
-                                 f"或用 job=\"{holder}\", cancel=true 取消它。")
+                                 f"或用 job=\"{holder}\", cancel=true 取消它。{_READ_HINT}")
         try:
             path.write_text(job_id, encoding="utf-8")
         except OSError as exc:
@@ -538,7 +543,7 @@ def _create_job_dir() -> Path:
     raise CodexError("无法创建任务目录：任务号连续重复，请重试")
 
 
-def start(kind: str, *, prompt: str | None = None, cwd: str | None = None, mode: str = "read",
+def start(kind: str, *, prompt: str | None = None, cwd: str | None = None, mode: str = DEFAULT_MODE,
           model: str | None = None, effort: str = DEFAULT_EFFORT, session: str | None = None,
           target: str | None = None, ref: str | None = None) -> str:
     """校验参数、建任务目录、（写模式）加锁、启动监督进程，返回任务号。校验失败不留任何痕迹。"""
@@ -1287,7 +1292,7 @@ def _dispatch(arguments: dict, kind_for_new) -> str:
 def handle_codex(arguments: dict) -> str:
     def params(args: dict) -> dict:
         return {"kind": "resume" if args.get("session") else "exec", "prompt": args.get("prompt"),
-                "cwd": args.get("cwd"), "mode": args.get("mode") or "read", "model": args.get("model"),
+                "cwd": args.get("cwd"), "mode": args.get("mode") or DEFAULT_MODE, "model": args.get("model"),
                 "effort": args.get("effort") or DEFAULT_EFFORT, "session": args.get("session")}
     return _dispatch(arguments, params)
 

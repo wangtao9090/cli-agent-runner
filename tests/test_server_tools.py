@@ -86,6 +86,9 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
         codex_desc = next(t.description for t in result.tools if t.name == "codex")
         self.assertIn("write 只能写工作目录和本任务专用的临时目录（TMPDIR），/tmp 不可写，没有网络", codex_desc)
         self.assertNotIn("系统临时目录", codex_desc)
+        codex_mode = next(t.inputSchema for t in result.tools if t.name == "codex")["properties"]["mode"]
+        self.assertEqual(codex_mode["default"], "write")
+        self.assertIn("mode=write，默认", codex_desc)
 
     async def test_stdio_codex_roundtrip(self):
         repo = helpers.make_git_repo(self.tmp / "repo")
@@ -95,6 +98,7 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
                 "codex", {"prompt": "问题", "cwd": str(repo), "wait_sec": 20}), STEP_TIMEOUT)
         text = self._text(await self._with_session(body))
         self.assertIn("✅ Codex 完成", text)
+        self.assertIn("改动文件（0）：无", text)  # 没写 mode 时按写入跑，结果里才有改动文件这一行
 
     async def test_stdio_server_not_blocked_by_long_call(self):
         repo = helpers.make_git_repo(self.tmp / "repo")

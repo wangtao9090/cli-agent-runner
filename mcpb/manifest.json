@@ -35,7 +35,7 @@
     { "name": "antigravity_research", "description": "Antigravity CLI 技术调研，报告落地文件只回摘要" },
     { "name": "antigravity_analyze_file", "description": "Antigravity CLI 分析本地文件，结果落地文件" },
     { "name": "antigravity_write_doc", "description": "Antigravity CLI 生成/更新 .md 文档" },
-    { "name": "codex", "description": "把本机 Codex CLI 当后台子代理：只读分析或在 git 仓库里改代码，长任务凭任务号取回" },
+    { "name": "codex", "description": "把本机 Codex CLI 当后台子代理：在 git 仓库里直接改文件（默认）或只读分析，长任务凭任务号取回" },
     { "name": "codex_review", "description": "让 Codex 只读审查未提交改动、某次提交或相对某分支的改动" }
   ],
   "keywords": ["copilot", "codex", "antigravity", "doubao", "code-review", "novel", "去AI味", "deai"],

@@ -808,9 +808,11 @@ async def list_tools() -> list[types.Tool]:
         types.Tool(
             name="codex",
             description=(
-                "把本机 Codex CLI 当子代理用：交给它一份自包含的任务书，在指定目录里只读分析（mode=read，默认）或直接改代码（mode=write）。\n"
+                "把本机 Codex CLI 当子代理用：交给它一份自包含的任务书，在指定目录里直接改文件（mode=write，默认；写代码、写文稿等），"
+                "或者只读（mode=read；分析、查 bug、审方案等，成果写在回复里）。\n"
                 "安全约定由本工具固定：不加载用户的 Codex 配置；沙箱永远显式指定（read 是只读；write 只能写工作目录和本任务专用的临时目录（TMPDIR），/tmp 不可写，没有网络）；自动告诉 Codex 这是非交互子代理、方案已批准、不要提交推送，并要求它用 STATUS/FILES/TESTS/NOTES 四行收尾。\n"
-                "write 只能用在 git 仓库或工作树里，同一个仓库同一时间只允许一个写入任务。Codex 不会提交，改动留在工作区，由调用方检查后自己提交。\n"
+                "write 只能用在 git 仓库或工作树里，同一个仓库同一时间只允许一个写入任务；不改文件的任务、不在 git 仓库里的目录、"
+                "要并行跑的多个任务，请传 mode=read。Codex 不会提交，改动留在工作区，由调用方检查后自己提交。\n"
                 "耗时：先等 wait_sec 秒（默认 30）。没跑完就返回任务号，之后用 job=任务号 再取，可以带 wait_sec 继续等；cancel=true 取消。\n"
                 "续聊：把上次返回的会话号填进 session，再给新的 prompt；cwd 和 mode 要再写一遍。\n"
                 "任务书要写清：目标、涉及的文件或范围、完成标准、要跑的测试。"
@@ -820,8 +822,8 @@ async def list_tools() -> list[types.Tool]:
                 "properties": {
                     "prompt": {"type": "string", "description": "自包含的任务书"},
                     "cwd": {"type": "string", "description": "工作目录的绝对路径（write 模式必须是 git 仓库或工作树）"},
-                    "mode": {"type": "string", "enum": ["read", "write"], "default": "read",
-                             "description": "read 只读分析；write 可改工作目录内的文件"},
+                    "mode": {"type": "string", "enum": ["read", "write"], "default": codex_runner.DEFAULT_MODE,
+                             "description": "write（默认）可改工作目录内的文件；read 只读，成果写在回复里"},
                     "model": {"type": "string", "description": "Codex 模型名；省略时用 Codex 配置里的默认模型"},
                     "effort": {"type": "string", "enum": list(codex_runner.EFFORTS),
                                "default": codex_runner.DEFAULT_EFFORT, "description": "推理强度"},

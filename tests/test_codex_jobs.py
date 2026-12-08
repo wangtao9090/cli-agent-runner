@@ -144,7 +144,7 @@ class JobsTestBase(unittest.TestCase):
 
     def start_with_grandchild(self, repo: Path, **args):
         """发一个任务（wait_sec=0），等假命令起好另立会话的孙进程。返回 (任务号, 孙进程号, codex 进程号)。"""
-        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "wait_sec": 0, **args})
+        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "read", "wait_sec": 0, **args})
         job_id = self.job_id_of(out)
         pid_file = self.fake.parent / "grandchild.pid"
         self.wait_for(pid_file.exists, "grandchild.pid 出现")
@@ -165,7 +165,7 @@ class JobEndToEndTests(JobsTestBase):
             {"type": "item.completed", "item": {"type": "agent_message", "text": "答案"}},
             {"type": "turn.completed", "usage": {"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 7}},
         ])
-        out = cr.handle_codex({"prompt": "问题", "cwd": str(repo), "wait_sec": 20})
+        out = cr.handle_codex({"prompt": "问题", "cwd": str(repo), "mode": "read", "wait_sec": 20})
         self.assertIn("✅ Codex 完成", out)
         self.assertIn("会话号：0199-test", out)
         self.assertIn("答案", out)
@@ -243,7 +243,7 @@ class JobEndToEndTests(JobsTestBase):
         user_tmp = self.tmp / "user-tmp"
         user_tmp.mkdir()
         with mock.patch.dict(os.environ, {"TMPDIR": str(user_tmp)}):
-            out = cr.handle_codex({"prompt": "看", "cwd": str(repo), "wait_sec": 20})
+            out = cr.handle_codex({"prompt": "看", "cwd": str(repo), "mode": "read", "wait_sec": 20})
         self.assertIn("✅ Codex 完成", out)
         call = self.calls()[0]
         self.assertEqual(call["tmpdir"], str(user_tmp))
@@ -268,7 +268,7 @@ class JobEndToEndTests(JobsTestBase):
     def test_long_answer_truncated_with_path(self):
         repo = self.repo()
         self.behave(last_message="\n".join(f"行{i}" for i in range(200)) + "\nSTATUS: done")
-        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "wait_sec": 20})
+        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "read", "wait_sec": 20})
         self.assertLess(len(out.splitlines()), 80)
         self.assertIn("全文见", out)
         self.assertIn("last_message.txt", out)
@@ -278,18 +278,18 @@ class FailureTests(JobsTestBase):
     def test_failed_job_surfaces_error_text(self):
         repo = self.repo()
         self.behave(exit_code=1, last_message=None, events=[{"type": "error", "message": "model not found"}])
-        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "wait_sec": 20})
+        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "read", "wait_sec": 20})
         self.assertIn("❌ Codex 失败", out)
         self.assertIn("退出码 1", out)
         self.assertIn("model not found", out)
         self.behave(exit_code=1, last_message=None, stderr="auth expired\n")
-        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "wait_sec": 20})
+        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "read", "wait_sec": 20})
         self.assertIn("auth expired", out)
 
     def test_exit_zero_without_message_is_failure(self):
         repo = self.repo()
         self.behave(last_message=None)
-        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "wait_sec": 20})
+        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "read", "wait_sec": 20})
         self.assertIn("❌ Codex 失败", out)
         self.assertIn("没有产出", out)
 
@@ -310,7 +310,7 @@ class FailureTests(JobsTestBase):
     def test_read_job_failure_has_no_changed_files_line(self):
         repo = self.repo()
         self.behave(exit_code=1, last_message=None)
-        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "wait_sec": 20})
+        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "read", "wait_sec": 20})
         self.assertIn("❌ Codex 失败", out)
         self.assertNotIn("改动文件", out)
 
@@ -336,6 +336,7 @@ class FailureTests(JobsTestBase):
         for cwd in (plain, Path.home(), Path("/")):
             out = cr.handle_codex({"prompt": "p", "cwd": str(cwd), "mode": "write", "wait_sec": 5})
             self.assertTrue(out.startswith("❌"), (cwd, out))
+            self.assertIn('mode="read"', out)
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.job_dirs(), [])
 
@@ -350,7 +351,7 @@ class FailureTests(JobsTestBase):
     def test_missing_codex_binary_message(self):
         repo = self.repo()
         os.environ["CODEX_BIN"] = str(self.tmp / "no-such-codex")
-        out = cr.handle_codex({"prompt": "p", "cwd": str(repo)})
+        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "read"})
         self.assertTrue(out.startswith("❌"), out)
         self.assertIn("找不到 codex", out)
 
@@ -369,6 +370,42 @@ class FailureTests(JobsTestBase):
         self.assertEqual(self.calls(), [])
 
 
+class DefaultModeTests(JobsTestBase):
+    """没写 mode 时按写入跑（用户 2026-12-07 定的）；不改文件的任务要显式传 read。"""
+
+    def test_mode_defaults_to_write(self):
+        repo = self.repo()
+        out = cr.handle_codex({"prompt": "改", "cwd": str(repo), "wait_sec": 20})
+        self.assertIn("✅ Codex 完成", out)
+        self.assertIn("改动文件（0）：无", out)  # 只有写入任务才列改动文件
+        call = self.calls()[0]
+        self.assertAdjacent(call["argv"], "-s", "workspace-write")
+        self.assertTrue(call["stdin"].startswith(cr.build_preamble("write")))
+        job = json.loads((self.only_job_dir() / "job.json").read_text(encoding="utf-8"))
+        self.assertEqual((job["mode"], job["sandbox"]), ("write", "workspace-write"))
+
+    def test_resume_also_defaults_to_write(self):
+        repo = self.repo()
+        cr.handle_codex({"session": "0199-test", "prompt": "继续", "cwd": str(repo), "wait_sec": 20})
+        argv = self.calls()[0]["argv"]
+        self.assertEqual(argv[1:3], ["exec", "resume"])
+        self.assertIn('sandbox_mode="workspace-write"', argv)
+
+    def test_default_outside_git_points_to_read(self):
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        out = cr.handle_codex({"prompt": "看看", "cwd": str(plain), "wait_sec": 5})
+        self.assertTrue(out.startswith("❌"), out)
+        self.assertIn("git 仓库", out)
+        self.assertIn('mode="read"', out)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.job_dirs(), [])
+        # 照提示改成只读就能跑
+        out = cr.handle_codex({"prompt": "看看", "cwd": str(plain), "mode": "read", "wait_sec": 20})
+        self.assertIn("✅ Codex 完成", out)
+        self.assertAdjacent(self.calls()[0]["argv"], "-s", "read-only")
+
+
 class LockTests(JobsTestBase):
     def test_second_write_job_same_repo_rejected(self):
         repo = self.repo()
@@ -380,6 +417,7 @@ class LockTests(JobsTestBase):
         self.assertTrue(out.startswith("❌"), out)
         self.assertIn(first_id, out)
         self.assertIn("cancel=true", out)
+        self.assertIn('mode="read"', out)  # 默认写入，冲突时告诉调用方不改文件的任务可以改用只读
         cr.wait_job(first_id, 20)
         self.behave()
         out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "write", "wait_sec": 20})
@@ -388,7 +426,7 @@ class LockTests(JobsTestBase):
     def test_read_jobs_do_not_take_lock(self):
         repo = self.repo()
         self.behave(sleep=3)
-        first = cr.handle_codex({"prompt": "p", "cwd": str(repo), "wait_sec": 0})
+        first = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "read", "wait_sec": 0})
         self.wait_for(lambda: len(self.calls()) >= 1, "第一个假命令已启动")
         self.behave()
         out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "write", "wait_sec": 20})
@@ -436,7 +474,7 @@ class LongRunningTests(JobsTestBase):
     def test_long_job_returns_running_then_result(self):
         repo = self.repo()
         self.behave(sleep=3)
-        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "wait_sec": 0})
+        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "read", "wait_sec": 0})
         self.assertIn("⏳ Codex 还在运行", out)
         job_id = self.job_id_of(out)
         out = cr.handle_codex({"job": job_id, "wait_sec": 20})
@@ -446,7 +484,7 @@ class LongRunningTests(JobsTestBase):
         repo = self.repo()
         os.environ["AI_CREW_CODEX_TIMEOUT"] = "1"
         self.behave(sleep=30, child_sleep=30)
-        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "wait_sec": 20})
+        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "read", "wait_sec": 20})
         self.assertIn("⏱ Codex 超时", out)
         directory = self.only_job_dir()
         codex_pid = read_pid(directory / "codex.pid")
@@ -616,7 +654,7 @@ class ArgumentTests(JobsTestBase):
     def test_cancel_string_false_does_not_cancel(self):
         repo = self.repo()
         self.behave(sleep=3)
-        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "wait_sec": 0})
+        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "read", "wait_sec": 0})
         job_id = self.job_id_of(out)
         out = cr.handle_codex({"job": job_id, "cancel": "False", "wait_sec": 0})
         self.assertIn("⏳ Codex 还在运行", out)
@@ -634,7 +672,7 @@ class ArgumentTests(JobsTestBase):
 
     def test_job_ignores_other_parameters(self):
         repo = self.repo()
-        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "wait_sec": 20})
+        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "read", "wait_sec": 20})
         job_id = self.job_id_of(out)
         out = cr.handle_codex({"job": job_id, "cwd": "relative", "mode": "bogus", "model": "--x",
                                "effort": "huge", "prompt": "  ", "wait_sec": 5})
@@ -660,7 +698,7 @@ class ArgumentTests(JobsTestBase):
     def test_wait_sec_numeric_string_accepted(self):
         repo = self.repo()
         self.behave(sleep=2)
-        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "wait_sec": "0"})
+        out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "read", "wait_sec": "0"})
         self.assertIn("⏳ Codex 还在运行", out)
         job_id = self.job_id_of(out)
         out = cr.handle_codex({"job": job_id, "wait_sec": "20"})
@@ -734,7 +772,7 @@ class PidIdentityTests(JobsTestBase):
         (other / "marker.txt").write_text("别人的任务", encoding="utf-8")
         fresh = "cx-20200101-000007-abcdef"
         with mock.patch.object(cr, "new_job_id", side_effect=[existing, fresh]):
-            out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "wait_sec": 20})
+            out = cr.handle_codex({"prompt": "p", "cwd": str(repo), "mode": "read", "wait_sec": 20})
         self.assertIn(f"任务号：{fresh}", out)
         self.assertIn("✅ Codex 完成", out)
         with mock.patch.object(cr, "new_job_id", return_value=existing) as fake_id:

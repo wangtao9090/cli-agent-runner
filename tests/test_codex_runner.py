@@ -124,7 +124,11 @@ class PreambleAndEnvTests(unittest.TestCase):
         write = cr.build_preamble("write")
         self.assertIn("只读沙箱", read)
         self.assertNotIn("直接修改文件", read)
+        self.assertIn("写在回复里", read)  # 只读也能交付代码、文稿，由调用方保存
+        self.assertNotIn("TMPDIR", read)
         self.assertIn("直接修改文件", write)
+        self.assertIn("$TMPDIR", write)  # 写入沙箱里 /tmp 不可写，临时文件要放进 $TMPDIR
+        self.assertIn("/tmp 不可写", write)
         for text in (read, write):
             self.assertIn("STATUS: done | partial | blocked", text)
             self.assertIn("不要执行 git commit", text)
