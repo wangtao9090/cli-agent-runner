@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -29,6 +30,15 @@ class ArgvTests(unittest.TestCase):
             "-c", 'model_reasoning_effort="medium"', "-c", 'approval_policy="never"',
             "--json", "-o", "/j/last.txt", "-s", "read-only", "-"])
 
+    def test_exec_argv_write_excludes_slash_tmp(self):
+        argv = cr.build_exec_argv("/x/codex", sandbox="workspace-write", model=None, effort="medium",
+                                  last_message=Path("/j/last.txt"))
+        self.assertEqual(argv, [
+            "/x/codex", "exec", "--ignore-user-config", "--skip-git-repo-check",
+            "-c", 'model_reasoning_effort="medium"', "-c", 'approval_policy="never"',
+            "--json", "-o", "/j/last.txt", "-s", "workspace-write",
+            "-c", "sandbox_workspace_write.exclude_slash_tmp=true", "-"])
+
     def test_exec_argv_without_model_omits_m(self):
         argv = cr.build_exec_argv("/x/codex", sandbox="read-only", model=None, effort="low",
                                   last_message=Path("/j/last.txt"))
@@ -37,9 +47,27 @@ class ArgvTests(unittest.TestCase):
     def test_resume_argv_passes_sandbox_via_config(self):
         argv = cr.build_resume_argv("/x/codex", session="0199-abc", sandbox="workspace-write",
                                     model=None, effort="medium", last_message=Path("/j/l.txt"))
-        self.assertEqual(argv[:3], ["/x/codex", "exec", "resume"])
-        self.assertEqual(argv[-4:], ["-c", 'sandbox_mode="workspace-write"', "0199-abc", "-"])
+        self.assertEqual(argv, [
+            "/x/codex", "exec", "resume", "--ignore-user-config", "--skip-git-repo-check",
+            "-c", 'model_reasoning_effort="medium"', "-c", 'approval_policy="never"',
+            "--json", "-o", "/j/l.txt",
+            "-c", 'sandbox_mode="workspace-write"', "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+            "0199-abc", "-"])
         self.assertNotIn("-s", argv)
+
+    def test_read_only_argv_never_excludes_tmp(self):
+        last = Path("/j/l.txt")
+        argvs = [
+            cr.build_exec_argv("c", sandbox="read-only", model=None, effort="low", last_message=last),
+            cr.build_resume_argv("c", session="s1", sandbox="read-only", model=None, effort="low",
+                                 last_message=last),
+        ]
+        for target, ref in (("uncommitted", None), ("commit", "abc"), ("base", "main"), ("custom", None)):
+            argvs.append(cr.build_review_argv("c", target=target, ref=ref, model=None, effort="low",
+                                              last_message=last))
+        for argv in argvs:
+            self.assertFalse([a for a in argv if "exclude_slash_tmp" in a], argv)
+        self.assertEqual(argvs[1][-4:], ["-c", 'sandbox_mode="read-only"', "s1", "-"])
 
     def test_review_argv_targets(self):
         cases = {
@@ -111,6 +139,12 @@ class PreambleAndEnvTests(unittest.TestCase):
         self.assertTrue(env["PATH"].startswith("/usr/bin"))
         self.assertIn("/opt/homebrew/bin", env["PATH"].split(os.pathsep))
 
+    def test_child_env_tmpdir_override(self):
+        source = {"PATH": "/usr/bin", "TMPDIR": "/var/user-tmp/"}
+        self.assertEqual(cr.child_env(source)["TMPDIR"], "/var/user-tmp/")
+        self.assertEqual(cr.child_env(source, tmpdir=Path("/j/cx-1/tmp"))["TMPDIR"], "/j/cx-1/tmp")
+        self.assertEqual(cr.child_env({"PATH": "/usr/bin"}, tmpdir="/j/t")["TMPDIR"], "/j/t")
+
 
 class DefaultModelTests(unittest.TestCase):
     def _with_home(self, content):
@@ -161,6 +195,11 @@ class CwdTests(unittest.TestCase):
         f.write_text("x", encoding="utf-8")
         with self.assertRaises(cr.CodexError):
             cr.normalize_cwd(str(f))
+
+    def test_normalize_cwd_unknown_user_is_codex_error(self):
+        with self.assertRaises(cr.CodexError) as ctx:
+            cr.normalize_cwd("~no_such_user_ai_crew_test/project")
+        self.assertIn("~", str(ctx.exception))
 
     def test_check_write_target(self):
         with self.assertRaises(cr.CodexError):
@@ -217,6 +256,15 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn("sub/x.txt", snap)
         self.assertNotIn("outside.txt", snap)
 
+    def test_snapshot_git_status_takes_no_optional_locks(self):
+        with mock.patch.object(cr.subprocess, "run", wraps=subprocess.run) as run:
+            cr.snapshot(self.repo)
+        status_calls = [c.args[0] for c in run.call_args_list if "status" in c.args[0]]
+        self.assertEqual(len(status_calls), 1, run.call_args_list)
+        argv = status_calls[0]
+        self.assertIn("--no-optional-locks", argv)
+        self.assertLess(argv.index("--no-optional-locks"), argv.index("status"))
+
 
 class EventTests(unittest.TestCase):
     def setUp(self):
@@ -251,6 +299,20 @@ class EventTests(unittest.TestCase):
         self.assertEqual(got["errors"], ["boom"])
         self.assertEqual(got["last_agent_message"], "second")
 
+    def test_parse_events_skips_unapplied_file_changes(self):
+        events = [
+            {"type": "item.completed", "item": {"type": "file_change", "status": "failed",
+                                                "changes": [{"path": "/outside/denied.py", "kind": "add"}]}},
+            {"type": "item.completed", "item": {"type": "file_change", "status": "declined",
+                                                "changes": [{"path": "/w/declined.py", "kind": "add"}]}},
+            {"type": "item.completed", "item": {"type": "file_change", "status": "completed",
+                                                "changes": [{"path": "/w/ok.py", "kind": "update"}]}},
+            {"type": "item.completed", "item": {"type": "file_change",
+                                                "changes": [{"path": "/w/no_status.py", "kind": "add"}]}},
+        ]
+        self.path.write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+        self.assertEqual(cr.parse_events(self.path)["file_changes"], ["/w/ok.py", "/w/no_status.py"])
+
     def test_parse_events_error_variants(self):
         events = [
             {"type": "turn.failed", "error": {"message": "failed1"}},
@@ -269,6 +331,38 @@ class EventTests(unittest.TestCase):
         self.assertEqual(cr.parse_status_line("说明\nSTATUS: DONE\nFILES: a\n"), "DONE")
         self.assertIsNone(cr.parse_status_line("没有状态行"))
         self.assertEqual(cr.parse_status_line("STATUS: partial\n中间\nSTATUS:  blocked  \n"), "blocked")
+
+    def test_parse_status_line_empty_value_does_not_take_next_line(self):
+        self.assertIsNone(cr.parse_status_line("说明\nSTATUS:\nFILES: a.py\n"))
+        self.assertIsNone(cr.parse_status_line("STATUS: \t \nFILES: a.py"))
+        self.assertEqual(cr.parse_status_line("STATUS: done\nSTATUS:\nFILES: none\n"), "done")
+        self.assertEqual(cr.parse_status_line("STATUS:done\r\nFILES: none\r\n"), "done")
+
+
+class AtomicWriteTests(unittest.TestCase):
+    def test_concurrent_atomic_writers_do_not_collide(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        target = root / "result.json"
+        errors: list[BaseException] = []
+
+        def writer(n: int) -> None:
+            for i in range(200):
+                try:
+                    cr._write_json_atomic(target, {"writer": n, "i": i})
+                except BaseException as exc:  # noqa: BLE001 - 收集起来在主线程断言
+                    errors.append(exc)
+                    return
+
+        threads = [threading.Thread(target=writer, args=(n,)) for n in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertIsInstance(json.loads(target.read_text(encoding="utf-8")), dict)
+        self.assertEqual(sorted(p.name for p in root.iterdir()), ["result.json"])  # 没有残留临时文件
 
 
 class ConfigTests(unittest.TestCase):
