@@ -24,6 +24,7 @@ import shutil
 import json
 import uuid
 import threading
+import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -54,6 +55,7 @@ AUTO_FILE_THRESHOLD = 80
 
 # ── Antigravity（agy）配置 ────────────────────────────────────────────────
 AGY_TIMEOUT = 1800
+AGY_MIN_RETRY_SEC = 60  # 自动重试至少要剩这么多秒，不够就不重试
 # `agy models` 某一天的输出，只用于工具参数说明，不用于校验；最新清单用 antigravity_models 查询。
 KNOWN_AGY_MODELS: list[tuple[str, str]] = [
     ("gemini-4-neon-high", "Gemini 4 Neon (High)"),
@@ -220,7 +222,9 @@ def run_agy(prompt: str, model: str | None = None, timeout: int = AGY_TIMEOUT,
     提示词前面自动加固定说明（AGY_PREAMBLE）；notes 是接在固定说明后面的附加行。
     如果它因为调用了不允许的工具而失败，就在说明里点名这些工具、要求直接用文字回答，自动重试一次；
     重试仍失败时返回重试的失败信息，开头注明"已自动重试一次"。
-    其他失败（超时、退出码非 0、status 不是 SUCCESS、空答复）不重试。超时按每一次尝试分别计算。
+    其他失败（超时、退出码非 0、status 不是 SUCCESS、空答复）不重试。
+    timeout 是两次尝试共用的总时限：重试只用第一次剩下的时间；剩下不到 AGY_MIN_RETRY_SEC 秒就不重试，
+    直接返回第一次的失败信息，开头注明"没有自动重试"。
     在全新的空目录里运行，避免它读到无关文件；提示词里需要的内容要自己写进去。
     read_files：需要放行读取的文件绝对路径。plan 模式下读工作目录以外的文件会被无人值守地拒绝，
     所以逐个文件放行；路径含括号时规则语法无法安全表达，改为把其父目录加进工作区。
@@ -240,11 +244,15 @@ def run_agy(prompt: str, model: str | None = None, timeout: int = AGY_TIMEOUT,
             if p not in safe:
                 cmd += ["--add-dir", str(Path(p).parent)]
 
+    started = time.monotonic()
     result, denied = _agy_attempt(cmd, agy_prompt(prompt, notes), timeout)
     if not denied:
         return result
+    remaining = int(timeout - (time.monotonic() - started))
+    if remaining < AGY_MIN_RETRY_SEC:
+        return {**result, "error": f"没有自动重试（剩余时间不到 {AGY_MIN_RETRY_SEC} 秒）：{result['error']}"}
     retry_note = AGY_RETRY_NOTE.format(names="、".join(denied))
-    retry, _ = _agy_attempt(cmd, agy_prompt(prompt, [*notes, retry_note]), timeout)
+    retry, _ = _agy_attempt(cmd, agy_prompt(prompt, [*notes, retry_note]), remaining)
     if retry["ok"]:
         return retry
     return {**retry, "error": f"已自动重试一次，仍然失败：{retry['error']}"}
@@ -864,6 +872,104 @@ async def list_tools() -> list[types.Tool]:
     ]
 
 
+# ── Antigravity 调研、分析、写文档 ──────────────────────────────────────────
+# 三个工具都把结果落地成文件；call_tool 统一兜住异常，返回 ❌ 开头的文字。
+# 输出路径先解析、先建目录：路径有问题当场报错，不要等 agy 跑完才发现答案没处放。
+
+async def _agy_research(arguments: dict) -> str:
+    prompt        = arguments["prompt"]
+    output_format = arguments.get("output_format", "请在开头用3句话写出 TL;DR 结论，再展开详细分析。")
+    out_dir       = _resolve_output_dir(arguments.get("output_dir"), RESEARCH_DIR)
+
+    result = await asyncio.to_thread(run_agy, f"{prompt}\n\n{output_format}", arguments.get("model"))
+    if not result["ok"]:
+        return f"❌ {result['error']}"
+
+    # 无论输出长短，一律落地文件（调研报告不应撑大 Context）
+    out_path = _write_to_file(out_dir, _make_filename("research", prompt[:40]), result["text"])
+    return _format_file_response(out_path, result["text"], "antigravity_research")
+
+
+async def _agy_analyze_file(arguments: dict) -> str:
+    given    = Path(arguments["file_path"]).expanduser()
+    question = arguments["question"]
+
+    if not given.is_absolute():
+        return "❌ file_path 需要绝对路径"
+    if not given.exists():
+        return f"❌ 文件不存在：{given}"
+    if not given.is_file():
+        return f"❌ 不是文件：{given}"
+    file_path = given.resolve()
+    # 解析前后路径不同（如 /tmp 与 /private/tmp）时两个都放行
+    read_files = list(dict.fromkeys([str(file_path), str(given)]))
+    out_dir    = _resolve_output_dir(arguments.get("output_dir"), RESEARCH_DIR)
+
+    # 将文件引用合并到 -p prompt 中
+    full_prompt = f"@{file_path}\n\n{question}\n\n请在开头用3句话写出核心结论："
+    result = await asyncio.to_thread(
+        lambda: run_agy(full_prompt, arguments.get("model"), read_files=read_files))
+    if not result["ok"]:
+        return f"❌ {result['error']}"
+
+    out_path = _write_to_file(out_dir, _make_filename("analysis", file_path.name), result["text"])
+    return _format_file_response(out_path, result["text"], "antigravity_analyze_file")
+
+
+async def _agy_write_doc(arguments: dict) -> str:
+    prompt      = arguments["prompt"]
+    output_file = arguments["output_file"]
+    append      = arguments.get("append", False)
+
+    # 解析目标路径
+    out_path = Path(output_file).expanduser()
+    if not out_path.is_absolute():
+        out_path = DOCS_DIR / output_file
+    out_path = out_path.with_suffix(".md") if out_path.suffix == "" else out_path
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # 若文件已存在且是更新模式，把原内容带入 prompt
+    full_prompt = prompt
+    if out_path.exists() and not append:
+        existing = out_path.read_text(encoding="utf-8")
+        full_prompt = (
+            f"{prompt}\n\n"
+            f"以下是需要更新的现有文档内容，请在此基础上修改后输出完整文档：\n"
+            f"```\n{existing[:8000]}\n```\n"
+            f"（若原文档超过 8000 字符，后续内容已截断，请保持整体结构一致）"
+        )
+
+    result = await asyncio.to_thread(run_agy, full_prompt, arguments.get("model"), notes=(AGY_DOC_NOTE,))
+    if not result["ok"]:
+        return f"❌ {result['error']}"
+
+    new_content = result["text"]
+
+    if append:
+        with open(out_path, "a", encoding="utf-8") as f:
+            f.write("\n\n" + new_content)
+        action = "追加"
+    else:
+        out_path.write_text(new_content, encoding="utf-8")
+        action = "写入"
+
+    total_lines = len(new_content.splitlines())
+    summary     = _extract_summary(new_content)
+    return (
+        f"[antigravity_write_doc] 文档已{action}（{total_lines} 行）：\n"
+        f"  📄 {out_path}\n\n"
+        f"── 文档摘要 ──\n{summary}\n\n"
+        f"── Claude：直接引用文件路径，无需读取完整内容 ──"
+    )
+
+
+AGY_FILE_TOOLS = {
+    "antigravity_research": _agy_research,
+    "antigravity_analyze_file": _agy_analyze_file,
+    "antigravity_write_doc": _agy_write_doc,
+}
+
+
 # ── MCP 工具执行 ─────────────────────────────────────────────────────────────
 
 @app.call_tool()
@@ -884,6 +990,13 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
             return [types.TextContent(type="text", text=f"❌ {result['error']}")]
         lines = [f"{model_id} — {title}" for model_id, title in result["models"]]
         return [types.TextContent(type="text", text="\n".join(lines))]
+
+    if name in AGY_FILE_TOOLS:
+        try:
+            text = await AGY_FILE_TOOLS[name](arguments)
+        except Exception as e:  # noqa: BLE001 - Antigravity 工具出错一律返回 ❌ 文字，不向外抛
+            text = f"❌ {name} 出错（{type(e).__name__}）：{e}"
+        return [types.TextContent(type="text", text=text)]
 
     if name == "codex":
         text = await asyncio.to_thread(codex_runner.handle_codex, arguments or {})
@@ -1052,101 +1165,6 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
             f"任务号：{job_id}\n"
             f"请调用 novel_deai(job=\"{job_id}\") 轮询；该调用最多等约 20 秒，未完成就再调一次，"
             f"完成后一次性返回整章改写正文。"))]
-
-    # ── antigravity_research ───────────────────────────────────────────────
-    elif name == "antigravity_research":
-        prompt        = arguments["prompt"]
-        output_format = arguments.get("output_format", "请在开头用3句话写出 TL;DR 结论，再展开详细分析。")
-
-        full_prompt = f"{prompt}\n\n{output_format}"
-        result      = await asyncio.to_thread(run_agy, full_prompt, arguments.get("model"))
-        if not result["ok"]:
-            return [types.TextContent(type="text", text=f"❌ {result['error']}")]
-
-        # 无论输出长短，一律落地文件（调研报告不应撑大 Context）
-        out_dir  = _resolve_output_dir(arguments.get("output_dir"), RESEARCH_DIR)
-        fname    = _make_filename("research", prompt[:40])
-        out_path = _write_to_file(out_dir, fname, result["text"])
-        text     = _format_file_response(out_path, result["text"], "antigravity_research")
-
-        return [types.TextContent(type="text", text=text)]
-
-    # ── antigravity_analyze_file ───────────────────────────────────────────
-    elif name == "antigravity_analyze_file":
-        given     = Path(arguments["file_path"]).expanduser()
-        question  = arguments["question"]
-
-        if not given.is_absolute():
-            return [types.TextContent(type="text", text="❌ file_path 需要绝对路径")]
-        if not given.exists():
-            return [types.TextContent(type="text", text=f"❌ 文件不存在：{given}")]
-        if not given.is_file():
-            return [types.TextContent(type="text", text=f"❌ 不是文件：{given}")]
-        file_path = given.resolve()
-        # 解析前后路径不同（如 /tmp 与 /private/tmp）时两个都放行
-        read_files = list(dict.fromkeys([str(file_path), str(given)]))
-
-        # 将文件引用合并到 -p prompt 中
-        full_prompt = f"@{file_path}\n\n{question}\n\n请在开头用3句话写出核心结论："
-        result = await asyncio.to_thread(
-            lambda: run_agy(full_prompt, arguments.get("model"), read_files=read_files))
-        if not result["ok"]:
-            return [types.TextContent(type="text", text=f"❌ {result['error']}")]
-
-        out_dir  = _resolve_output_dir(arguments.get("output_dir"), RESEARCH_DIR)
-        fname    = _make_filename("analysis", file_path.name)
-        out_path = _write_to_file(out_dir, fname, result["text"])
-        text     = _format_file_response(out_path, result["text"], "antigravity_analyze_file")
-
-        return [types.TextContent(type="text", text=text)]
-
-    # ── antigravity_write_doc ──────────────────────────────────────────────
-    elif name == "antigravity_write_doc":
-        prompt      = arguments["prompt"]
-        output_file = arguments["output_file"]
-        append      = arguments.get("append", False)
-
-        # 解析目标路径
-        out_path = Path(output_file).expanduser()
-        if not out_path.is_absolute():
-            out_path = DOCS_DIR / output_file
-        out_path = out_path.with_suffix(".md") if out_path.suffix == "" else out_path
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # 若文件已存在且是更新模式，把原内容带入 prompt
-        full_prompt = prompt
-        if out_path.exists() and not append:
-            existing = out_path.read_text(encoding="utf-8")
-            full_prompt = (
-                f"{prompt}\n\n"
-                f"以下是需要更新的现有文档内容，请在此基础上修改后输出完整文档：\n"
-                f"```\n{existing[:8000]}\n```\n"
-                f"（若原文档超过 8000 字符，后续内容已截断，请保持整体结构一致）"
-            )
-
-        result = await asyncio.to_thread(run_agy, full_prompt, arguments.get("model"), notes=(AGY_DOC_NOTE,))
-        if not result["ok"]:
-            return [types.TextContent(type="text", text=f"❌ {result['error']}")]
-
-        new_content = result["text"]
-
-        if append:
-            with open(out_path, "a", encoding="utf-8") as f:
-                f.write("\n\n" + new_content)
-            action = "追加"
-        else:
-            out_path.write_text(new_content, encoding="utf-8")
-            action = "写入"
-
-        total_lines = len(new_content.splitlines())
-        summary     = _extract_summary(new_content)
-        text = (
-            f"[antigravity_write_doc] 文档已{action}（{total_lines} 行）：\n"
-            f"  📄 {out_path}\n\n"
-            f"── 文档摘要 ──\n{summary}\n\n"
-            f"── Claude：直接引用文件路径，无需读取完整内容 ──"
-        )
-        return [types.TextContent(type="text", text=text)]
 
     else:
         return [types.TextContent(type="text", text=f"未知工具：{name}")]

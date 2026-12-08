@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import helpers
 import server
@@ -159,6 +160,36 @@ class RunAgyTests(AntigravityBase):
         self.assertIs(result["ok"], False)
         self.assertEqual(len(helpers.read_calls(self.fake)), 1)
 
+    def test_retry_gets_only_remaining_time(self):
+        """timeout 是两次尝试共用的总时限：第一次用掉的时间，重试时要扣掉。"""
+        self.assertEqual(server.AGY_MIN_RETRY_SEC, 60)
+        helpers.set_behavior(self.fake, sequence=[
+            {"stdout": DENIED_BASH, "sleep": 2},
+            {"stdout": payload(status="SUCCESS", response="重试后的答案")},
+        ])
+        with mock.patch.object(server, "AGY_MIN_RETRY_SEC", 1), \
+                mock.patch.object(server, "_agy_attempt", wraps=server._agy_attempt) as spy:
+            result = server.run_agy("问题", timeout=8)
+        self.assertEqual((result["ok"], result["text"]), (True, "重试后的答案"), result)
+        timeouts = [c.args[2] for c in spy.call_args_list]
+        self.assertEqual(len(timeouts), 2)
+        self.assertEqual(timeouts[0], 8)
+        self.assertIsInstance(timeouts[1], int)
+        self.assertTrue(1 <= timeouts[1] <= 6, timeouts)  # 第一次至少用掉 2 秒
+
+    def test_no_retry_when_too_little_time_left(self):
+        helpers.set_behavior(self.fake, sequence=[
+            {"stdout": DENIED_BASH, "sleep": 2},
+            {"stdout": payload(status="SUCCESS", response="不该走到这里")},
+        ])
+        with mock.patch.object(server, "AGY_MIN_RETRY_SEC", 30):
+            result = server.run_agy("问题", timeout=31)
+        self.assertIs(result["ok"], False)
+        self.assertTrue(result["error"].startswith("没有自动重试（剩余时间不到 30 秒）：Antigravity 没有产出"),
+                        result["error"])
+        self.assertIn("Bash", result["error"])
+        self.assertEqual(len(helpers.read_calls(self.fake)), 1)
+
     def test_status_not_success_not_retried(self):
         helpers.set_behavior(self.fake, stdout=payload(status="ERROR", response="半句话"))
         result = server.run_agy("问题")
@@ -309,6 +340,41 @@ class ToolTests(AntigravityBase):
         text = self.call_tool("antigravity_write_doc", {"prompt": "写一份说明", "output_file": str(out_file)})
         self.assertTrue(text.startswith("❌ 已自动重试一次"), text)
         self.assertFalse(out_file.exists())
+
+    def test_handler_errors_return_cross_text_before_calling_agy(self):
+        """路径出错不向外抛异常，返回 ❌ 开头的文字；而且在调用 agy 之前就报出来。"""
+        helpers.set_behavior(self.fake, stdout=payload(status="SUCCESS", response="内容"))
+        a_file = self.tmp / "普通文件"
+        a_file.write_text("x", encoding="utf-8")
+        target = self.tmp / "data.txt"
+        target.write_text("hi", encoding="utf-8")
+        not_utf8 = self.tmp / "旧文档.md"
+        not_utf8.write_bytes(b"\xff\xfe\x00bad")
+        cases = [
+            ("antigravity_write_doc", {"prompt": "p", "output_file": "~no_such_user_ai_crew/说明.md"},
+             "RuntimeError"),
+            ("antigravity_write_doc", {"prompt": "p", "output_file": str(a_file / "说明.md")}, "FileExistsError"),
+            ("antigravity_write_doc", {"prompt": "p", "output_file": str(not_utf8)}, "UnicodeDecodeError"),
+            ("antigravity_research", {"prompt": "p", "output_dir": str(a_file)}, "FileExistsError"),
+            ("antigravity_analyze_file", {"file_path": str(target), "question": "q", "output_dir": str(a_file)},
+             "FileExistsError"),
+            ("antigravity_analyze_file", {"file_path": "~no_such_user_ai_crew/a.txt", "question": "q"},
+             "RuntimeError"),
+        ]
+        for name, args, kind in cases:
+            with self.subTest(name=name, args=args):
+                text = self.call_tool(name, args)
+                self.assertTrue(text.startswith(f"❌ {name} 出错（"), text)
+                self.assertIn(kind, text)
+        self.assertEqual(helpers.read_calls(self.fake), [])
+
+    def test_write_failure_after_agy_returns_cross_text(self):
+        helpers.set_behavior(self.fake, stdout=payload(status="SUCCESS", response="内容"))
+        out_dir = self.tmp / "out"
+        with mock.patch.object(server, "_write_to_file", side_effect=OSError("磁盘满了")):
+            text = self.call_tool("antigravity_research", {"prompt": "p", "output_dir": str(out_dir)})
+        self.assertEqual(text, "❌ antigravity_research 出错（OSError）：磁盘满了")
+        self.assertEqual(len(helpers.read_calls(self.fake)), 1)
 
     def test_analyze_file_path_with_parens_uses_add_dir(self):
         helpers.set_behavior(self.fake, stdout='{"status":"SUCCESS","response":"内容"}')
