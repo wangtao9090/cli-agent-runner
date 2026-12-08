@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AI Crew 的 stdio MCP 入口。"""
+"""CLI Agent Runner 的 stdio MCP 入口。"""
 from __future__ import annotations
 
 import asyncio
@@ -16,7 +16,7 @@ import agent_runner
 from agent_adapters import CLI_NAMES
 from agent_catalog import Catalog
 
-app = Server("ai-crew")
+app = Server("cli-agent-runner")
 catalog = Catalog()
 logger = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ async def list_tools() -> list[types.Tool]:
                     },
                     "model": {"type": "string", "minLength": 1},
                     "effort": {"type": "string", "minLength": 1},
-                    "session": {"type": "string", "minLength": 1, "description": "AI Crew 已登记的 CLI 会话号"},
+                    "session": {"type": "string", "minLength": 1, "description": "CLI Agent Runner 已登记的 CLI 会话号"},
                     "worktree": {"type": "boolean", "default": False, "description": "从当前 HEAD 新建独立工作树"},
                     "job": {"type": "string", "minLength": 1, "description": "查询、等待或取消的任务号"},
                     "wait_sec": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_SEC, "default": DEFAULT_WAIT_SEC},
@@ -117,8 +117,8 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
     except ValueError as exc:
         text = f"❌ {exc}"
     except Exception as exc:
-        logger.error("AI Crew 工具调用失败（%s）", type(exc).__name__)
-        text = f"❌ AI Crew 内部错误（{type(exc).__name__}）"
+        logger.error("CLI Agent Runner 工具调用失败（%s）", type(exc).__name__)
+        text = f"❌ CLI Agent Runner 内部错误（{type(exc).__name__}）"
     return [types.TextContent(type="text", text=text)]
 
 

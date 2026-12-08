@@ -335,7 +335,7 @@ def update(text):
 
 assert sys.argv[1:] == ["acp", "serve", "--model", "123456", "--effort", "high"]
 init = receive()
-assert init["method"] == "initialize" and init["params"]["clientInfo"]["name"] == "AI Crew"
+assert init["method"] == "initialize" and init["params"]["clientInfo"]["name"] == "CLI Agent Runner"
 assert init["params"]["clientCapabilities"]["terminal"] is False
 reply(init["id"], {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}})
 opened = receive()

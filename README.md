@@ -1,22 +1,26 @@
-# AI Crew
+# CLI Agent Runner
 
-AI Crew 是一个 stdio MCP 服务。它把任务书派给本机的 Codex、Copilot、Antigravity、豆包、Claude Code 或 CodeBuddy。调用方决定用哪个 CLI、选择什么模型和推理强度，以及如何验收和使用结果。
+CLI Agent Runner 是一个 stdio MCP 服务。它把任务书派给本机的 Codex、Copilot、Antigravity、豆包、Claude Code 或 CodeBuddy。调用方决定用哪个 CLI、选择什么模型和推理强度，以及如何验收和使用结果。
 
 ## 安装
 
 当前面向 macOS，源码运行需要 Python 3.11 或更新版本。按需安装并登录要使用的 CLI，其他 CLI 不影响派发。Antigravity 的命令名是 `agy`。
 
-在 AI Crew 仓库根目录运行：
+在 CLI Agent Runner 仓库根目录运行：
 
 ```bash
 python3.11 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 repo=$(pwd -P)
-claude mcp add --scope user ai-crew -- "$repo/.venv/bin/python" "$repo/server.py"
-codex mcp add ai-crew -- "$repo/.venv/bin/python" "$repo/server.py"
+claude mcp add --scope user cli-agent-runner -- "$repo/.venv/bin/python" "$repo/server.py"
+codex mcp add cli-agent-runner -- "$repo/.venv/bin/python" "$repo/server.py"
 ```
 
-已从源码注册为 `ai-crew` 时，更新源码并重开客户端会话即可。Claude 桌面端也可安装 `dist/ai-crew-0.6.0.mcpb`。扩展使用 uv 管理 Python 依赖，入口和依赖声明包含在包内。
+从 0.6.x 的 `ai-crew` 升级时，将 Claude Code 和 Codex 中已有的注册键改为 `cli-agent-runner`，沿用启动命令、仓库路径和原有环境变量。项目权限中使用完整工具名的条目也要同步改名，例如 Claude Code 的 `mcp__cli-agent-runner__agent` 和 `mcp__cli-agent-runner__agent_models`。重开客户端会话后即可使用新名称。
+
+沿用同一个 `AI_CREW_DATA_DIR`（默认 `~/.claude/ai-crew`）时，可用原任务号继续查询任务，也可用原 CLI、会话号和有效工作目录续聊。
+
+Claude 桌面端可安装 `dist/cli-agent-runner-0.7.0.mcpb`。已安装 `ai-crew` 扩展时，先停用旧扩展，再安装新版。扩展使用 uv 管理 Python 依赖，入口和依赖声明包含在包内。
 
 用 `bash build-mcpb.sh` 重新打包。用 `.venv/bin/python -m unittest discover -s tests -v` 运行离线测试。
 
@@ -48,7 +52,7 @@ CLI 返回真实会话号时，可用相同 `cli`、返回的有效 `cwd`、`ses
 
 ## 权限和工作树
 
-**新任务省略 `mode` 时使用 `full`。** 这个档位使用 CLI 的原生全权限方式，可能联网或写工作目录以外。调用方在任务书写清任务范围，并自行处理提交、推送和部署。AI Crew 不会替任务自动执行这些操作。
+**新任务省略 `mode` 时使用 `full`。** 这个档位使用 CLI 的原生全权限方式，可能联网或写工作目录以外。调用方在任务书写清任务范围，并自行处理提交、推送和部署。CLI Agent Runner 不会替任务自动执行这些操作。
 
 | CLI | `read` | `write` | `full` |
 | --- | --- | --- | --- |
@@ -63,7 +67,7 @@ CLI 返回真实会话号时，可用相同 `cli`、返回的有效 `cwd`、`ses
 
 `write` 要求 Git 仓库。`full` 可以用在普通目录。两档在 Git 仓库里按工作树互斥，完成后报告从任务前后快照看到的改动；同一工作树里来自其他进程的改动也可能列出。普通目录及 Git 仓库之外的改动无法统计。
 
-传 `worktree=true` 会从当前 `HEAD` 新建 `ai-crew/<任务号>` 分支和工作树，并保留工作树供核对。原检出未提交的内容不会进入新工作树。结果会给出路径和分支，续聊沿用该路径。
+传 `worktree=true` 会从当前 `HEAD` 新建 `cli-agent-runner/<任务号>` 分支和工作树，并保留工作树供核对。原检出未提交的内容不会进入新工作树。结果会给出路径和分支，续聊沿用该路径。
 
 ```json
 {"cli":"copilot","cwd":"/absolute/project","mode":"write","worktree":true,"prompt":"按任务书修复文本校验逻辑并运行测试。"}
@@ -83,7 +87,7 @@ CLI 返回真实会话号时，可用相同 `cli`、返回的有效 `cwd`、`ses
 {"refresh":true}
 ```
 
-省略 `refresh` 时读取缓存；查询失败时保留上次成功目录，并附最近刷新状态和原因。所有模型和推理强度数据来自本机 CLI，更新清单无需升级 AI Crew。
+省略 `refresh` 时读取缓存；查询失败时保留上次成功目录，并附最近刷新状态和原因。所有模型和推理强度数据来自本机 CLI，更新清单无需升级 CLI Agent Runner。
 
 ## 本地数据与配置
 
@@ -93,4 +97,4 @@ CLI 返回真实会话号时，可用相同 `cli`、返回的有效 `cwd`、`ses
 | `AI_CREW_TIMEOUT` | 每个任务的最长执行秒数，默认 3600 |
 | `CODEX_BIN`、`COPILOT_BIN`、`AGY_BIN`、`DOUBAO_BIN`、`CLAUDE_BIN`、`CODEBUDDY_BIN` | 按需覆盖 PATH 中的可执行文件 |
 
-切换旧版前，请先取回旧工具的在途任务。已交付的旧结果仍可从其旧任务目录读取。两个运行中的 MCP 服务各自管理生命周期，共享本地目录和任务数据。
+Claude Code 与 Codex 的 MCP 服务各自运行。两边使用同一数据目录时，共享任务记录、会话登记和模型目录缓存。

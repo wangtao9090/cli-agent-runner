@@ -141,7 +141,7 @@ class JobTests(unittest.TestCase):
             metadata = status["job"]
             actual = Path(metadata["cwd"])
             self.assertEqual(actual.name, sub.name)
-            self.assertEqual(metadata["branch"], "ai-crew/" + job)
+            self.assertEqual(metadata["branch"], "cli-agent-runner/" + job)
             self.assertTrue((actual / "seed").exists())
             self.assertFalse((actual / "dirty").exists())
             self.assertEqual(status["changed"], ["outside-cwd"])
@@ -152,6 +152,34 @@ class JobTests(unittest.TestCase):
         resumed = runner.wait_job(self.launch(session="worktree-session", cwd=sub), 10)
         self.assertEqual(first["job"]["cwd"], resumed["job"]["cwd"])
         self.assertEqual(first["job"]["branch"], resumed["job"]["branch"])
+
+    def test_legacy_job_and_worktree_session_survive_rename(self):
+        job = "ag-20261208-123456-123456"
+        session = "legacy-session"
+        directory = self.data / "jobs" / job
+        directory.mkdir(parents=True)
+        tree = directory / "worktree"
+        legacy_branch = "ai-crew/" + job
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-b", legacy_branch, tree, "HEAD"],
+                       check=True, capture_output=True)
+        binding = {"original_cwd": str(self.repo), "cwd": str(tree), "top": str(tree),
+                   "branch": legacy_branch, "mode": "write"}
+        # 改名前写入的任务记录与会话绑定；查询和续聊都从持久数据入口进入。
+        metadata = {**binding, "id": job, "cli": "codex", "display_name": "Codex",
+                    "model": None, "effort": None, "created_at": 1}
+        result = {"state": "done", "finished_at": 2, "session_id": session, "answer": "旧任务结果", "changed": []}
+        (directory / "job.json").write_text(json.dumps(metadata))
+        (directory / "result.json").write_text(json.dumps(result))
+        (self.data / "sessions.json").write_text(json.dumps({"codex": {session: binding}}))
+
+        self.assertIn("旧任务结果", runner.format_status(runner.job_status(job)))
+        set_behavior(self.fake, last_message="已续聊")
+        resumed = runner.wait_job(self.launch(session=session), 10)
+        self.assertEqual(resumed["state"], "done", resumed)
+        self.assertEqual({key: resumed["job"][key] for key in binding}, binding)
+        argv = read_calls(self.fake)[0]["argv"]
+        self.assertIn("resume", argv)
+        self.assertIn('sandbox_mode="workspace-write"', argv)
 
     def test_orphan_without_job_in_argv(self):
         set_behavior(self.fake, sleep=20)
@@ -280,7 +308,7 @@ class JobTests(unittest.TestCase):
 
     def test_worktree_failed_initialization_preserves_preexisting_branch(self):
         job = "ag-20261208-123456-123456"
-        branch = "ai-crew/" + job
+        branch = "cli-agent-runner/" + job
         subprocess.run(["git", "-C", self.repo, "branch", branch], check=True)
         with patch.object(runner, "new_job_id", return_value=job), self.assertRaises(ValueError):
             self.launch("write", worktree=True)

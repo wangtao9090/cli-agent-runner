@@ -1,4 +1,4 @@
-"""AI Crew 的持久后台任务、会话绑定及 Git 工作树管理。"""
+"""CLI Agent Runner 的持久后台任务、会话绑定及 Git 工作树管理。"""
 from __future__ import annotations
 
 import base64
@@ -76,7 +76,7 @@ def _binding(cli, session):
         raise ValueError("会话号格式无效")
     record = _sessions().get(cli, {}).get(session)
     if not record:
-        raise ValueError("此 CLI 没有匹配的 AI Crew 会话，请开新任务")
+        raise ValueError("此 CLI 没有匹配的 CLI Agent Runner 会话，请开新任务")
     return record
 
 
@@ -226,7 +226,7 @@ def start(request: Request, *, worktree: bool = False, notices: tuple[str, ...] 
     try:
         if worktree and not binding:
             relative = req.cwd.relative_to(top)
-            branch = "ai-crew/" + job_id
+            branch = "cli-agent-runner/" + job_id
             # 先分离检出，只有创建本任务分支成功后才有权在回滚中删除它。
             _git(top, "worktree", "add", "--detach", tree, "HEAD")
             tree_created = True

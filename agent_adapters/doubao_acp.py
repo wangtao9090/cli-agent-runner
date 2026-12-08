@@ -55,7 +55,7 @@ class AcpClient:
                 reply = {"result": self._permission(params)}
             else:
                 # 文件写入、终端和不明回调均由客户端拒绝。
-                reply = {"error": {"code": -32601, "message": "AI Crew read mode does not offer this callback"}}
+                reply = {"error": {"code": -32601, "message": "CLI Agent Runner read mode does not offer this callback"}}
             self._send({"id": message["id"], **reply})
         elif method == "session/update" and params.get("sessionId") == self.session:
             update = params.get("update")
@@ -95,7 +95,7 @@ class AcpClient:
     def turn(self, cwd: str, prompt: str, session: str | None) -> dict:
         start = self.call("initialize", {
             "protocolVersion": 1,
-            "clientInfo": {"name": "AI Crew", "version": "1"},
+            "clientInfo": {"name": "CLI Agent Runner", "version": "1"},
             "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
         })
         if start.get("protocolVersion") != 1:

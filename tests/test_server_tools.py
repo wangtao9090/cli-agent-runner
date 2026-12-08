@@ -74,7 +74,8 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
         async def run():
             async with stdio_client(params) as (read, write):
                 async with ClientSession(read, write) as session:
-                    await session.initialize()
+                    handshake = await session.initialize()
+                    self.assertEqual(handshake.serverInfo.name, "cli-agent-runner")
                     return await body(session)
 
         return await asyncio.wait_for(run(), timeout=45)

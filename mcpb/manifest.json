@@ -1,8 +1,8 @@
 {
   "manifest_version": "0.4",
-  "name": "ai-crew",
-  "display_name": "AI Crew",
-  "version": "0.6.0",
+  "name": "cli-agent-runner",
+  "display_name": "CLI Agent Runner",
+  "version": "0.7.0",
   "description": "统一派发六种本机 CLI 子代理，支持后台任务、续聊、权限档位和自动更新的模型目录。",
   "author": {
     "name": "wangtao"
