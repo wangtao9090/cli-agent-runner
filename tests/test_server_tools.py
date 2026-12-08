@@ -1,16 +1,14 @@
-"""通过真实的 stdio 协议起服务进程，检查 11 个工具都已注册、Codex 和 Antigravity 能走通。
+"""通过 MCP stdio 验证统一接口，所有子命令都用替身。"""
+from __future__ import annotations
 
-全部用假命令（CODEX_BIN / AGY_BIN 指向 helpers.make_fake_cli 造的脚本），不调用真实命令。
-每次客户端交互都包在 asyncio.wait_for 里，卡住会让测试失败而不是拖住整套测试。
-"""
 import asyncio
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -18,122 +16,188 @@ from mcp.client.stdio import stdio_client
 import helpers
 
 ROOT = Path(__file__).resolve().parent.parent
-EXPECTED_TOOLS = {
-    "copilot", "copilot_review", "doubao_models", "doubao", "novel_deai",
-    "antigravity_models", "antigravity_research", "antigravity_analyze_file", "antigravity_write_doc",
-    "codex", "codex_review",
+BINARIES = {
+    "CODEX_BIN": "codex",
+    "COPILOT_BIN": "copilot",
+    "AGY_BIN": "agy",
+    "DOUBAO_BIN": "doubao",
+    "CLAUDE_BIN": "claude",
+    "CODEBUDDY_BIN": "codebuddy",
 }
-STEP_TIMEOUT = 60  # 单步等待上限（秒）
-OK_MESSAGE = "答案\nSTATUS: done\nFILES: none\nTESTS: none\nNOTES: none"
-
-
-def server_env(tmp: Path, codex: Path, agy: Path) -> dict[str, str]:
-    """服务进程的环境变量：继承当前环境，但去掉外面设的 AI_CREW_*（例如 AI_CREW_CODEX_TIMEOUT），再加测试自己的。"""
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("AI_CREW_")}
-    return {**inherited,
-            "AGY_BIN": str(agy),
-            "CODEX_BIN": str(codex),
-            "AI_CREW_CODEX_JOBS_DIR": str(tmp / "jobs"),
-            "CODEX_HOME": str(tmp / "codex_home")}
-
-
-class ServerEnvTests(unittest.TestCase):
-    def test_inherited_ai_crew_variables_are_dropped(self):
-        tmp = Path("/nonexistent-ai-crew-test")
-        outside = {"AI_CREW_CODEX_TIMEOUT": "1", "AI_CREW_CODEX_JOBS_DIR": "/elsewhere", "AI_CREW_OTHER": "x"}
-        with mock.patch.dict(os.environ, outside):
-            env = server_env(tmp, tmp / "codex", tmp / "agy")
-        self.assertNotIn("AI_CREW_CODEX_TIMEOUT", env)
-        self.assertNotIn("AI_CREW_OTHER", env)
-        self.assertEqual(env["AI_CREW_CODEX_JOBS_DIR"], str(tmp / "jobs"))
-        self.assertEqual(env["PATH"], os.environ["PATH"])  # 其他变量照常继承
+CLI_NAMES = {"codex", "copilot", "antigravity", "doubao", "claude", "codebuddy"}
+SESSION = "00000000-1111-4222-8333-444444444444"
 
 
 class StdioServerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name).resolve()
-        self.codex = helpers.make_fake_cli(self.tmp / "bin", "codex")
-        self.agy = helpers.make_fake_cli(self.tmp / "agybin", "agy")
-        helpers.set_behavior(self.codex, last_message=OK_MESSAGE)
-        self.params = StdioServerParameters(
-            command=sys.executable,
-            args=[str(ROOT / "server.py")],
-            env=server_env(self.tmp, self.codex, self.agy),
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.tmp = Path(temp.name).resolve()
+        self.repo = helpers.make_git_repo(self.tmp / "project")
+        self.bins = {
+            env: helpers.make_fake_cli(self.tmp / binary, binary)
+            for env, binary in BINARIES.items()
+        }
+        for binary in self.bins.values():
+            helpers.set_behavior(binary, read_stdin=False, exit_code=1)
+        self.set_codex()
+
+    def set_codex(self, *, model="fixture-model", probe_sleep=0, task_sleep=0):
+        helpers.set_behavior(
+            self.bins["CODEX_BIN"],
+            routes=[
+                {"prefix": ["--version"], "stdout": "codex-cli 1.2.3\n"},
+                {"prefix": ["debug", "models"], "sleep": probe_sleep, "stdout": json.dumps({
+                    "models": [{
+                        "slug": model,
+                        "display_name": model,
+                        "supported_reasoning_levels": [{"effort": "high"}],
+                        "default_reasoning_level": "high",
+                    }],
+                })},
+            ],
+            events=[{"type": "thread.started", "thread_id": SESSION},
+                    {"type": "item.completed", "item": {"type": "agent_message", "text": "完成\nSTATUS: done"}},
+                    {"type": "turn.completed", "usage": {"input_tokens": 3, "output_tokens": 2}}],
+            last_message="完成\nSTATUS: done",
+            sleep=task_sleep,
         )
 
-    async def _with_session(self, body):
-        """起服务进程、初始化、跑 body(session)；退出时服务进程随之结束。"""
+    async def with_session(self, body):
+        inherited = {k: v for k, v in os.environ.items() if not k.startswith("AI_CREW_")}
+        env = {**inherited, **{k: str(v) for k, v in self.bins.items()},
+               "AI_CREW_DATA_DIR": str(self.tmp / "state"),
+               "CODEX_HOME": str(self.tmp / "codex-home")}
+        root = Path(os.environ.get("AI_CREW_TEST_SERVER_DIR", ROOT))
+        params = StdioServerParameters(command=sys.executable, args=[str(root / "server.py")], env=env)
+
         async def run():
-            async with stdio_client(self.params) as (read, write):
+            async with stdio_client(params) as (read, write):
                 async with ClientSession(read, write) as session:
-                    await asyncio.wait_for(session.initialize(), STEP_TIMEOUT)
+                    await session.initialize()
                     return await body(session)
-        return await asyncio.wait_for(run(), STEP_TIMEOUT * 2)
+
+        return await asyncio.wait_for(run(), timeout=45)
 
     @staticmethod
-    def _text(result) -> str:
-        return "\n".join(c.text for c in result.content if getattr(c, "type", "") == "text")
+    def text(result) -> str:
+        return "\n".join(c.text for c in result.content if c.type == "text")
 
-    async def test_stdio_lists_all_tools(self):
+    async def test_stdio_lists_exact_tools_and_providers(self):
         async def body(session):
-            return await asyncio.wait_for(session.list_tools(), STEP_TIMEOUT)
-        result = await self._with_session(body)
-        names = [t.name for t in result.tools]
-        self.assertEqual(set(names), EXPECTED_TOOLS)
-        self.assertEqual(len(names), 11)
-        codex_desc = next(t.description for t in result.tools if t.name == "codex")
-        self.assertIn("write 只能写工作目录和本任务专用的临时目录（TMPDIR），/tmp 不可写，没有网络", codex_desc)
-        self.assertNotIn("系统临时目录", codex_desc)
-        codex_mode = next(t.inputSchema for t in result.tools if t.name == "codex")["properties"]["mode"]
-        self.assertEqual(codex_mode["default"], "write")
-        self.assertIn("mode=write，默认", codex_desc)
+            return {tool.name: tool for tool in (await session.list_tools()).tools}
 
-    async def test_stdio_codex_roundtrip(self):
-        repo = helpers.make_git_repo(self.tmp / "repo")
+        actual = await self.with_session(body)
+        self.assertEqual(set(actual), {"agent", "agent_models"})
+        schema = actual["agent"].inputSchema["properties"]
+        self.assertEqual(set(schema["cli"]["enum"]), CLI_NAMES)
+        self.assertIn("full", actual["agent"].description)
+        self.assertNotIn("default", schema["mode"])
+
+    async def test_stdio_codex_new_default_full_outside_git(self):
+        folder = self.tmp / "ordinary"
+        folder.mkdir()
 
         async def body(session):
-            return await asyncio.wait_for(session.call_tool(
-                "codex", {"prompt": "问题", "cwd": str(repo), "wait_sec": 20}), STEP_TIMEOUT)
-        text = self._text(await self._with_session(body))
+            return self.text(await session.call_tool("agent", {
+                "cli": "codex", "prompt": "完成这次任务", "cwd": str(folder), "wait_sec": 10,
+            }))
+
+        text = await self.with_session(body)
         self.assertIn("✅ Codex 完成", text)
-        self.assertIn("改动文件（0）：无", text)  # 没写 mode 时按写入跑，结果里才有改动文件这一行
+        self.assertIn("full", text)
+        self.assertIn("改动文件：无法统计（工作目录在 Git 外）", text)
+        calls = helpers.read_calls(self.bins["CODEX_BIN"])
+        exec_call = next(c for c in calls if "exec" in c["argv"])
+        self.assertEqual(exec_call["cwd"], str(folder))
+        self.assertIn("danger-full-access", exec_call["argv"])
 
-    async def test_stdio_server_not_blocked_by_long_call(self):
-        repo = helpers.make_git_repo(self.tmp / "repo")
-        helpers.set_behavior(self.codex, sleep=3, last_message=OK_MESSAGE)
-        finished = []
+    async def test_stdio_resume_inherits_recorded_mode(self):
+        async def body(session):
+            args = {"cli": "codex", "prompt": "继续", "cwd": str(self.repo), "wait_sec": 10}
+            first = self.text(await session.call_tool("agent", {**args, "mode": "write"}))
+            self.assertIn(SESSION, first)
+            refused = self.text(await session.call_tool("agent", {
+                **args, "session": SESSION, "mode": "full",
+            }))
+            resumed = self.text(await session.call_tool("agent", {**args, "session": SESSION}))
+            return refused, resumed
+
+        refused, resumed = await self.with_session(body)
+        self.assertTrue(refused.startswith("❌ "), refused)
+        self.assertIn("✅ Codex 完成", resumed)
+        self.assertIn("write", resumed)
+        resume, = [c for c in helpers.read_calls(self.bins["CODEX_BIN"]) if "resume" in c["argv"]]
+        self.assertIn('sandbox_mode="workspace-write"', resume["argv"])
+        self.assertNotIn("danger-full-access", " ".join(resume["argv"]))
+
+    async def test_stdio_wait_does_not_block_other_calls(self):
+        self.set_codex(task_sleep=3)
 
         async def body(session):
-            async def call(tag, args):
-                result = await asyncio.wait_for(session.call_tool("codex", args), STEP_TIMEOUT)
-                finished.append(tag)
-                return self._text(result)
+            args = {"cli": "codex", "prompt": "一个短任务", "cwd": str(self.repo),
+                    "mode": "read", "wait_sec": 10}
+            pending = asyncio.create_task(session.call_tool("agent", args))
+            await asyncio.sleep(0.25)
+            quick = await asyncio.wait_for(session.call_tool("agent", {
+                "job": "ag-20261208-000000-abcdef", "wait_sec": 0,
+            }), timeout=2)
+            self.assertFalse(pending.done())
+            return self.text(quick), self.text(await pending)
 
-            slow = asyncio.create_task(call("slow", {"prompt": "问题", "cwd": str(repo), "wait_sec": 10}))
-            await asyncio.sleep(0.5)  # 让慢调用先发出去
-            quick = asyncio.create_task(call("quick", {"job": "cx-20200101-000000-abcdef"}))
-            return await asyncio.gather(slow, quick)
-        slow_text, quick_text = await self._with_session(body)
-        self.assertEqual(finished[0], "quick")
-        self.assertTrue(quick_text.startswith("❌"), quick_text)
-        self.assertIn("✅ Codex 完成", slow_text)
+        quick, completed = await self.with_session(body)
+        self.assertTrue(quick.startswith("❌ "), quick)
+        self.assertIn("✅ Codex 完成", completed)
 
-    async def test_stdio_antigravity_research_writes_file(self):
-        reply = "TL;DR 结论：选 A\n第二行"
-        helpers.set_behavior(
-            self.agy, stdout=json.dumps({"status": "SUCCESS", "response": reply}, ensure_ascii=False))
-        out_dir = self.tmp / "out"
+    async def test_stdio_catalog_refresh_and_cached_read(self):
+        async def body(session):
+            refreshed = self.text(await session.call_tool("agent_models", {"cli": "codex", "refresh": True}))
+            with_cached_model = json.loads(refreshed)
+            self.assertEqual(with_cached_model[0]["models"][0]["id"], "fixture-model")
+            self.set_codex(model="renamed-model")
+            cached = self.text(await session.call_tool("agent_models", {"cli": "codex"}))
+            changed = self.text(await session.call_tool("agent_models", {"cli": "codex", "refresh": True}))
+            return json.loads(cached), json.loads(changed)
+
+        cached, changed = await self.with_session(body)
+        self.assertEqual(cached[0]["models"][0]["id"], "fixture-model")
+        self.assertEqual(changed[0]["models"][0]["id"], "renamed-model")
+
+    async def test_stdio_boot_refreshes_fresh_cache_without_blocking(self):
+        async def seed(session):
+            result = self.text(await session.call_tool("agent_models", {"cli": "codex", "refresh": True}))
+            self.assertEqual(json.loads(result)[0]["models"][0]["id"], "fixture-model")
+
+        await self.with_session(seed)
+        self.set_codex(model="startup-model", probe_sleep=2)
+
+        async def verify(session):
+            names = await asyncio.wait_for(session.list_tools(), timeout=1.5)
+            self.assertEqual(len(names.tools), 2)
+            response = self.text(await session.call_tool("agent_models", {"cli": "codex"}))
+            self.assertEqual(json.loads(response)[0]["models"][0]["id"], "fixture-model")
+            for _ in range(50):
+                await asyncio.sleep(0.1)
+                response = self.text(await session.call_tool("agent_models", {"cli": "codex"}))
+                if json.loads(response)[0]["models"][0]["id"] == "startup-model":
+                    return
+            self.fail("已有新鲜缓存，启动仍应更新目录")
+
+        await self.with_session(verify)
+
+    async def test_stdio_submit_with_zero_wait_and_cancel(self):
+        self.set_codex(task_sleep=15)
 
         async def body(session):
-            return await asyncio.wait_for(session.call_tool(
-                "antigravity_research", {"prompt": "调研一下", "output_dir": str(out_dir)}), STEP_TIMEOUT)
-        text = self._text(await self._with_session(body))
-        files = list(out_dir.glob("*.md"))
-        self.assertEqual(len(files), 1)
-        self.assertIn(str(files[0]), text)
-        self.assertIn(reply, files[0].read_text(encoding="utf-8"))
+            accepted = self.text(await session.call_tool("agent", {
+                "cli": "codex", "prompt": "开始任务", "cwd": str(self.repo), "mode": "read", "wait_sec": 0,
+            }))
+            job_match = re.search(r"\bag-\d{8}-\d{6}-[a-f0-9]{6}\b", accepted)
+            self.assertIsNotNone(job_match, accepted)
+            return self.text(await session.call_tool("agent", {"job": job_match.group(), "cancel": True}))
+
+        cancelled = await self.with_session(body)
+        self.assertIn("取消", cancelled)
 
 
 if __name__ == "__main__":

@@ -1,26 +1,39 @@
 #!/usr/bin/env bash
-# 把 ai-crew 打包成 Claude 桌面端（Cowork）可安装的 .mcpb 扩展。
-# 产物：dist/ai-crew-<version>.mcpb（一个 zip，根目录含 manifest.json + server.py）。
-# 运行时用 `uv run --with mcp python server.py` 启动，自包含；只额外要求本机装好用得到的 GitHub Copilot CLI / Codex CLI / Antigravity CLI。
+# 打包 Claude 桌面端可以安装的 AI Crew MCPB 扩展。
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION=$(python3 -c "import json;print(json.load(open('mcpb/manifest.json'))['version'])")
-STAGE=build/mcpb
-OUT="dist/ai-crew-${VERSION}.mcpb"
+mkdir -p build dist
+build_stage=$(mktemp -d "$PWD/build/mcpb.XXXXXXXX")
+trap 'rm -rf "$build_stage"' EXIT
+package_dir="$build_stage/package"
+mkdir -p "$package_dir/agent_adapters"
 
-rm -rf "$STAGE" && mkdir -p "$STAGE" dist
-cp mcpb/manifest.json "$STAGE/manifest.json"          # 必须在 zip 根目录
-cp server.py          "$STAGE/server.py"              # 入口（${__dirname}/server.py）
-cp requirements.txt   "$STAGE/requirements.txt" 2>/dev/null || true
-cp cli_env.py        "$STAGE/cli_env.py"                # server.py 依赖
-cp codex_runner.py    "$STAGE/codex_runner.py"          # server.py 依赖（Codex 子代理）
-cp README.md          "$STAGE/README.md" 2>/dev/null || true
+cp mcpb/manifest.json "$package_dir/manifest.json"
+cp README.md requirements.txt server.py cli_env.py     agent_types.py agent_runner.py agent_job_io.py agent_catalog.py agent_probes.py     agent_runtime.py "$package_dir/"
+cp agent_adapters/*.py "$package_dir/agent_adapters/"
 
-# 校验 manifest 合法
-python3 -c "import json;json.load(open('$STAGE/manifest.json'));print('manifest OK')"
+version=$(python3 - "$package_dir" <<'PY'
+import json
+import sys
+from pathlib import Path
 
-rm -f "$OUT"
-( cd "$STAGE" && zip -qr "../../$OUT" . -x '.*' '__pycache__/*' )
-echo "打好包：$OUT"
-unzip -l "$OUT"
+root = Path(sys.argv[1])
+manifest = json.loads((root / "manifest.json").read_text())
+dependencies = [
+    line.strip() for line in (root / "requirements.txt").read_text().splitlines()
+    if line.strip() and not line.lstrip().startswith("#")
+]
+version = manifest["version"]
+(root / "pyproject.toml").write_text(
+    f'[project]\nname = "ai-crew"\nversion = {json.dumps(version)}\n'
+    f'requires-python = ">=3.11"\ndependencies = {json.dumps(dependencies)}\n',
+    encoding="utf-8",
+)
+print(version)
+PY
+)
+archive="$build_stage/ai-crew-$version.mcpb"
+(cd "$package_dir" && zip -qr "$archive" .)
+mv "$archive" "dist/ai-crew-$version.mcpb"
+unzip -l "dist/ai-crew-$version.mcpb"

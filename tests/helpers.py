@@ -43,8 +43,14 @@ if isinstance(sequence, list) and sequence:
         done = sum(1 for line in calls_file.read_text(encoding="utf-8").splitlines() if line.strip())
     behavior = sequence[min(done, len(sequence) - 1)]
 
+for route in behavior.get("routes", []):
+    prefix = route["prefix"]
+    if sys.argv[1:1 + len(prefix)] == prefix:
+        behavior = route
+        break
+
 try:
-    stdin_text = sys.stdin.read()
+    stdin_text = sys.stdin.read() if behavior.get("read_stdin", True) else ""
 except Exception:
     stdin_text = ""
 
@@ -121,6 +127,7 @@ def set_behavior(fake: Path, **behavior) -> None:
     grandchild_sleep（秒；起一个和假命令同组的中间进程，由它用 start_new_session=True 另立会话
     起一个 sleep 孙进程并等它，孙进程的进程号写到假命令旁边的 grandchild.pid，
     用来模拟"Codex 把执行的命令放进各自的进程组"；假命令等这个文件出现后才继续）、
+    routes（按 argv 前缀选择的行为字典），read_stdin（是否读取任务书，默认读取）；
     sequence（行为字典的列表：第 n 次调用用第 n 个，超出后一直用最后一个；
     给了它，其余的键都不看）。
 
