@@ -1,6 +1,7 @@
 """统一派发适配器的参数、结果协议及假 CLI 测试。"""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import tempfile
@@ -131,3 +132,241 @@ class CodexTests(AdapterTests):
                              ("effort", 'high\"'), ("model", ""), ("mode", "allow-all")):
             with self.subTest(field=field, value=value), self.assertRaises(AdapterError):
                 self.launch(**{field: value})
+
+
+class CopilotTests(AdapterTests):
+    cli = "copilot"
+    bin_name = "copilot"
+    bin_env = "COPILOT_BIN"
+
+    def test_modes_and_resume(self):
+        read = self.launch()
+        self.assertEqual(read.argv[1:3], ["-C", str(self.cwd)])
+        self.assertIn("--available-tools", read.argv)
+        self.assertIn("--allow-tool", read.argv)
+        self.assertIn("--no-custom-instructions", read.argv)
+        self.assertIn("--disable-builtin-mcps", read.argv)
+        self.assertEqual(read.stdin, self.request.prompt.encode())
+        self.assertNotIn("--allow-all", read.argv)
+        self.assertNotIn("--model", read.argv)
+        self.assertNotIn("--reasoning-effort", read.argv)
+        write = self.launch(mode="write")
+        self.assertIn("--allow-all-tools", write.argv)
+        self.assertIn("--sandbox", write.argv)
+        self.assertIn("--disallow-temp-dir", write.argv)
+        self.assertNotIn("--allow-all-paths", write.argv)
+        self.assertNotIn("--allow-all", write.argv)
+        full = self.launch(mode="full", session="session-id", model="custom/repo:model@latest", effort="high")
+        self.assertIn("--allow-all", full.argv)
+        self.assertIn("--resume=session-id", full.argv)
+        self.assertIn("custom/repo:model@latest", full.argv)
+        self.assertIn("high", full.argv)
+
+    def test_protocol_requires_final_event_and_uses_final_answer(self):
+        turns = [
+            {"type": "session.start", "data": {"sessionId": "session-id"}},
+            {"type": "assistant.message", "data": {"content": "partial", "toolRequests": [{"id": "tool"}]}},
+            {"type": "assistant.message", "data": {"content": "PONG", "toolRequests": []}},
+        ]
+        result = self.run_fake(events=turns)
+        self.assertIsNotNone(result.error)
+        result = self.run_fake(events=[
+            *turns, {"type": "result", "exitCode": 0, "sessionId": "session-id", "usage": {"premiumRequests": 2}},
+        ])
+        self.assertEqual(result.answer, "PONG")
+        self.assertEqual(result.session_id, "session-id")
+        self.assertEqual(result.usage, {"premiumRequests": 2})
+        self.assertIsNone(result.error)
+        self.assertEqual(read_calls(self.fake)[-1]["stdin"], self.request.prompt)
+        self.assertEqual(read_calls(self.fake)[-1]["cwd"], str(self.cwd))
+        result = self.run_fake(events=[*turns, {"type": "result", "exitCode": 5}])
+        self.assertIn("5", result.error)
+        self.assertIsNone(result.usage)
+        result = self.run_fake(exit_code=2, stderr="authorization failed")
+        self.assertIn("authorization failed", result.error)
+
+
+class AntigravityTests(AdapterTests):
+    cli = "antigravity"
+    bin_name = "agy"
+    bin_env = "AGY_BIN"
+
+    def test_modes_and_resume(self):
+        read = self.launch()
+        self.assertIn("plan", read.argv)
+        self.assertIsNone(read.stdin)
+        self.assertEqual(read.argv[-2:], ["-p", self.request.prompt])
+        self.assertNotIn("--sandbox", read.argv)
+        self.assertNotIn("--dangerously-skip-permissions", read.argv)
+        write = self.launch(mode="write", session="session-id", model="example-high", effort="high")
+        self.assertIn("accept-edits", write.argv)
+        self.assertIn("--sandbox", write.argv)
+        self.assertIn("session-id", write.argv)
+        self.assertIn("example-high", write.argv)
+        self.assertNotIn("--effort", write.argv)
+        self.assertNotIn("--dangerously-skip-permissions", write.argv)
+        full = self.launch(mode="full", effort="high")
+        self.assertIn("--dangerously-skip-permissions", full.argv)
+        self.assertIn("--effort", full.argv)
+        self.assertNotIn("--sandbox", full.argv)
+
+    def test_protocol_errors_and_permission_retry_signal(self):
+        result = self.run_fake(events=[
+            {"conversation_id": "session-id", "status": "SUCCESS", "response": "partial",
+             "denied_actions": [{"display_name": "终端"}, {"action": "shell"}, {"action": "shell"}]},
+        ])
+        self.assertEqual(result.session_id, "session-id")
+        self.assertEqual(result.answer, "partial")
+        self.assertIn("终端、shell", result.retry_reason)
+        result = self.run_fake(events=[
+            {"event": "init", "conversation_id": "session-id"},
+            {"event": "result", "result": {"status": "SUCCESS", "response": "PONG", "usage": {"input_tokens": 4}}},
+        ])
+        self.assertEqual(result.answer, "PONG")
+        self.assertIsNone(result.error)
+        self.assertEqual(result.usage, {"input_tokens": 4})
+        self.assertEqual(read_calls(self.fake)[-1]["cwd"], str(self.cwd))
+        self.assertEqual(read_calls(self.fake)[-1]["argv"][-1], self.request.prompt)
+        result = self.run_fake(events=[{"status": "ERROR", "error": "model rejected"}])
+        self.assertEqual(result.error, "model rejected")
+        self.assertIsNone(result.retry_reason)
+        result = self.run_fake(exit_code=1, events=[{"status": "ERROR", "error": "HTTP 400"}])
+        self.assertIn("HTTP 400", result.error)
+        self.assertIsNotNone(self.run_fake(stdout="{broken}").error)
+
+
+class DoubaoTests(AdapterTests):
+    cli = "doubao"
+    bin_name = "doubao"
+    bin_env = "DOUBAO_BIN"
+
+    def test_full_flags_stdin_and_unsafe_modes(self):
+        for mode in ("read", "write"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(AdapterError, f"{mode} 档暂不可用"):
+                self.launch(mode=mode)
+        full = self.launch(mode="full")
+        self.assertEqual(full.argv[1:3], ["-C", str(self.cwd)])
+        self.assertEqual(full.argv[-2:], ["-p", "-"])
+        self.assertNotIn("--permission-mode", full.argv)
+        self.assertNotIn("--model", full.argv)
+        self.assertNotIn("--effort", full.argv)
+        self.assertIn("--dangerously-bypass-approvals-and-sandbox", full.argv)
+        self.assertEqual(full.stdin, self.request.prompt.encode())
+        for model in ("123456", "豆包 测试模型"):
+            spec = self.launch(mode="full", model=model, effort="high", session="session-id")
+            self.assertEqual(spec.argv[spec.argv.index("--model") + 1], model)
+            self.assertIn("high", spec.argv)
+            self.assertEqual(spec.argv[spec.argv.index("--resume") + 1], "session-id")
+
+    def test_nested_text_and_error(self):
+        spec = self.launch(mode="full")
+        result = self.run_fake(spec, events=[
+            {"type": "result", "subtype": "success", "is_error": False, "session_id": "session-id",
+             "result": {"type": "text", "content": "完成"}},
+        ])
+        self.assertEqual(result.answer, "完成")
+        self.assertEqual(result.session_id, "session-id")
+        self.assertIsNone(result.usage)
+        self.assertIsNone(result.error)
+        self.assertEqual(read_calls(self.fake)[-1]["stdin"], self.request.prompt)
+        self.assertEqual(read_calls(self.fake)[-1]["cwd"], str(self.cwd))
+        result = self.run_fake(spec, events=[
+            {"type": "result", "subtype": "success", "is_error": True, "errors": ["model unavailable"]},
+        ])
+        self.assertEqual(result.error, "model unavailable")
+        self.assertIn("bad credentials", self.run_fake(spec, exit_code=1, stderr="bad credentials").error)
+        self.assertIsNotNone(self.run_fake(spec, stdout="{bad JSON").error)
+
+
+class ClaudeTests(AdapterTests):
+    cli = "claude"
+    bin_name = "claude"
+    bin_env = "CLAUDE_BIN"
+
+    def test_modes_resume_and_environment(self):
+        read = self.launch()
+        self.assertIn("--safe-mode", read.argv)
+        self.assertIn("Read,Glob,Grep", read.argv)
+        self.assertIn("--permission-prompts", read.argv)
+        self.assertIn("none", read.argv)
+        self.assertNotIn("--dangerously-skip-permissions", read.argv)
+        self.assertNotIn("--model", read.argv)
+        self.assertNotIn("--effort", read.argv)
+        self.assertFalse(any(key.startswith("CLAUDE_CODE_") or key == "ANTHROPIC_BASE_URL"
+                             for key in (*read.env_keys, *read.env_overrides)))
+        write = self.launch(mode="write")
+        self.assertIn("--restricted", write.argv)
+        self.assertIn("acceptEdits", write.argv)
+        sandbox = json.loads(write.argv[write.argv.index("--settings") + 1])["sandbox"]
+        self.assertTrue(sandbox["enabled"])
+        self.assertTrue(sandbox["failIfUnavailable"])
+        self.assertFalse(sandbox["allowUnsandboxedCommands"])
+        self.assertNotIn("--dangerously-skip-permissions", write.argv)
+        full = self.launch(mode="full", session="session-id", model="sample", effort="high")
+        self.assertIn("--dangerously-skip-permissions", full.argv)
+        self.assertIn("sample", full.argv)
+        self.assertIn("high", full.argv)
+        self.assertEqual(full.argv[full.argv.index("--resume") + 1], "session-id")
+
+    def test_is_error_overrides_success_subtype(self):
+        result = self.run_fake(events=[
+            {"type": "result", "subtype": "success", "is_error": True, "result": "OAuth token revoked"},
+        ])
+        self.assertIn("claude auth login", result.error.splitlines()[0])
+        self.assertIsNone(result.answer)
+        result = self.run_fake(events=[
+            {"type": "result", "subtype": "success", "is_error": False, "result": "完成",
+             "session_id": "session-id", "usage": {"input_tokens": 2, "output_tokens": 1}},
+        ])
+        self.assertEqual(result.answer, "完成")
+        self.assertEqual(result.session_id, "session-id")
+        self.assertEqual(result.usage, {"input_tokens": 2, "output_tokens": 1})
+        self.assertEqual(read_calls(self.fake)[-1]["stdin"], self.request.prompt)
+        self.assertEqual(read_calls(self.fake)[-1]["cwd"], str(self.cwd))
+        self.assertIn("rate limited", self.run_fake(exit_code=1, stderr="rate limited").error)
+        self.assertIsNotNone(self.run_fake(stdout="{bad JSON").error)
+
+
+class CodeBuddyTests(AdapterTests):
+    cli = "codebuddy"
+    bin_name = "codebuddy"
+    bin_env = "CODEBUDDY_BIN"
+
+    def test_modes_and_isolation(self):
+        read = self.launch()
+        self.assertIn("--strict-mcp-config", read.argv)
+        self.assertEqual(read.argv[read.argv.index("--setting-sources") + 1], "")
+        self.assertEqual(json.loads(read.argv[read.argv.index("--mcp-config") + 1]), {"mcpServers": {}})
+        self.assertEqual(read.argv[read.argv.index("--tools") + 1], "Read,Glob,Grep")
+        self.assertIn("Bash", read.argv[read.argv.index("--disallowedTools") + 1])
+        self.assertNotIn("bypassPermissions", read.argv)
+        self.assertNotIn("--model", read.argv)
+        self.assertNotIn("--effort", read.argv)
+        self.assertEqual(read.env_overrides["DISABLE_AUTOUPDATER"], "1")
+        self.assertEqual(read.env_overrides["CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS"], "1")
+        with self.assertRaisesRegex(AdapterError, "write 档暂不可用"):
+            self.launch(mode="write")
+        full = self.launch(mode="full", session="session-id", model="sample", effort="medium")
+        self.assertIn("bypassPermissions", full.argv)
+        self.assertNotIn("CODEBUDDY_IS_SANDBOX", full.env_overrides)
+        self.assertIn("sample", full.argv)
+        self.assertIn("medium", full.argv)
+        self.assertEqual(full.argv[full.argv.index("--resume") + 1], "session-id")
+
+    def test_last_result_and_plain_text_error(self):
+        result = self.run_fake(events=[
+            {"type": "system", "subtype": "init", "session_id": "initial"},
+            {"type": "result", "is_error": True, "result": "intermediate"},
+            {"type": "result", "is_error": False, "result": "PONG", "session_id": "session-id",
+             "usage": {"input_tokens": 8, "output_tokens": 5}},
+        ])
+        self.assertEqual(result.answer, "PONG")
+        self.assertEqual(result.session_id, "session-id")
+        self.assertEqual(result.usage, {"input_tokens": 8, "output_tokens": 5})
+        self.assertIsNone(result.error)
+        self.assertEqual(read_calls(self.fake)[-1]["stdin"], self.request.prompt)
+        self.assertEqual(read_calls(self.fake)[-1]["cwd"], str(self.cwd))
+        result = self.run_fake(stdout="请先登录 CodeBuddy")
+        self.assertIn("请先登录", result.error)
+        self.assertIn("quota exceeded", self.run_fake(exit_code=1, stderr="quota exceeded").error)
+        self.assertIsNotNone(self.run_fake().error)
