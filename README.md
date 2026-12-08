@@ -80,6 +80,8 @@ tool_timeout_sec = 1860
 
 0.5.0 起三个 `gemini_*` 工具改名为 `antigravity_*`（`gemini_research` → `antigravity_research`，`gemini_analyze_file` → `antigravity_analyze_file`，`gemini_write_doc` → `antigravity_write_doc`），底层命令行从 Gemini CLI 换成 Antigravity CLI。凡是引用旧名字的地方（例如技能或提示词里的 `mcp__ai-crew__gemini_write_doc`）都要跟着改。同时新增 `antigravity_models`、`codex`、`codex_review`。
 
+`antigravity_analyze_file` 的 `file_path` 现在必须是文件的绝对路径（可以用 `~` 开头），不能是目录。旧版 `gemini_analyze_file` 会把相对路径原样交给 Gemini CLI，按服务进程的工作目录解析；升级后这种调用会返回 `❌ file_path 需要绝对路径`，要改成绝对路径。
+
 ---
 
 ## Token 优化策略
@@ -108,8 +110,10 @@ tool_timeout_sec = 1860
 
 - 不加载用户自己的 Codex 配置，每次都显式指定沙箱，审批策略固定为从不询问。
 - `mode=read`（默认）：沙箱只读，只能看不能改。
-- `mode=write`：只能写工作目录和系统临时目录，没有网络。工作目录里的 `.git` 是只读的，所以 Codex 提交不了；改动留在工作区，由调用方检查后自己提交。
-- `write` 只能用在 git 仓库或工作树里，同一个仓库同一时间只允许一个写入任务。
+- `mode=write`：只能写工作目录和本任务专用的临时目录（TMPDIR），/tmp 不可写，没有网络。这个临时目录是任务目录下的 `tmp`，任务结束后删除。工作目录里的 `.git` 是只读的，所以 Codex 提交不了；改动留在工作区，由调用方检查后自己提交。
+- `write` 只能用在 git 仓库或工作树里，同一个仓库同一时间只允许一个写入任务。写入锁按 `cwd` 所在的 git 顶层目录计算：`cwd` 下嵌套的其他仓库或工作树不受这把锁约束，所以不要把写入模式指向包含多个仓库的目录。
+- 写入任务结果里的"改动文件"是任务开始和结束时工作区的差异，期间别人在同一仓库里做的改动也会算进去。任务失败、超时或被取消时也会列出。
+- 任务结束时（成功、失败、超时、取消），Codex 替任务起的所有进程都会被结束。
 - 自动告诉 Codex 这是非交互子代理、方案已批准、不要提交推送，并要求它用 `STATUS` / `FILES` / `TESTS` / `NOTES` 四行收尾。
 - `codex_review` 永远只读。
 

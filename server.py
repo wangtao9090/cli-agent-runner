@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """
-CLI Tools MCP Server — Token 优化重构版
-将 GitHub Copilot CLI、Antigravity CLI（agy）和豆包 CLI 封装为 MCP 工具
+ai-crew MCP Server — Token 优化重构版
+将 GitHub Copilot CLI、Codex CLI、Antigravity CLI（agy）和豆包 CLI 封装为 MCP 工具
 
 核心策略（减少 Claude Token 消耗）：
   1. antigravity_research    → 长文本 100% 落地文件，只返回摘要 + 路径
   2. antigravity_analyze_file→ 同上
-  3. copilot            → 增加 review_mode，强制冷酷格式，大输出自动落地
-  4. copilot_review     → 专用 Code Review 工具，预置 cold prompt，极简输出
+  3. antigravity_write_doc   → 文档直接写进目标 .md 文件，只返回写入确认 + 摘要
+  4. copilot            → 增加 review_mode，强制冷酷格式，大输出自动落地
+  5. copilot_review     → 专用 Code Review 工具，预置 cold prompt，极简输出
+  6. codex / codex_review → Codex 后台子代理和代码审查：任务由独立的监督进程运行，
+                            调用最多等 wait_sec 秒，没跑完就返回任务号（实现在 codex_runner.py）
 
-安装位置：~/.claude/mcp-servers/cli-mcp-server/server.py
+安装和注册方法见 README.md。
 """
 
 import subprocess
@@ -801,12 +804,12 @@ async def list_tools() -> list[types.Tool]:
             },
         ),
 
-        # ── 6. Codex 子代理 ────────────────────────────────────────────────
+        # ── 7. Codex 子代理 ────────────────────────────────────────────────
         types.Tool(
             name="codex",
             description=(
                 "把本机 Codex CLI 当子代理用：交给它一份自包含的任务书，在指定目录里只读分析（mode=read，默认）或直接改代码（mode=write）。\n"
-                "安全约定由本工具固定：不加载用户的 Codex 配置；沙箱永远显式指定（read 是只读；write 只能写工作目录和系统临时目录，没有网络）；自动告诉 Codex 这是非交互子代理、方案已批准、不要提交推送，并要求它用 STATUS/FILES/TESTS/NOTES 四行收尾。\n"
+                "安全约定由本工具固定：不加载用户的 Codex 配置；沙箱永远显式指定（read 是只读；write 只能写工作目录和本任务专用的临时目录（TMPDIR），/tmp 不可写，没有网络）；自动告诉 Codex 这是非交互子代理、方案已批准、不要提交推送，并要求它用 STATUS/FILES/TESTS/NOTES 四行收尾。\n"
                 "write 只能用在 git 仓库或工作树里，同一个仓库同一时间只允许一个写入任务。Codex 不会提交，改动留在工作区，由调用方检查后自己提交。\n"
                 "耗时：先等 wait_sec 秒（默认 30）。没跑完就返回任务号，之后用 job=任务号 再取，可以带 wait_sec 继续等；cancel=true 取消。\n"
                 "续聊：把上次返回的会话号填进 session，再给新的 prompt；cwd 和 mode 要再写一遍。\n"
@@ -831,7 +834,7 @@ async def list_tools() -> list[types.Tool]:
             },
         ),
 
-        # ── 7. Codex 代码审查 ──────────────────────────────────────────────
+        # ── 8. Codex 代码审查 ──────────────────────────────────────────────
         types.Tool(
             name="codex_review",
             description=(

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 把 ai-crew 打包成 Claude 桌面端（Cowork）可安装的 .mcpb 扩展。
 # 产物：dist/ai-crew-<version>.mcpb（一个 zip，根目录含 manifest.json + server.py）。
-# 运行时用 `uv run --with mcp python server.py` 启动，自包含；只额外要求本机装好 GitHub Copilot CLI / Antigravity CLI。
+# 运行时用 `uv run --with mcp python server.py` 启动，自包含；只额外要求本机装好用得到的 GitHub Copilot CLI / Codex CLI / Antigravity CLI。
 set -euo pipefail
 cd "$(dirname "$0")"
 
