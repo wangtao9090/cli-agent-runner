@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -26,6 +27,28 @@ STEP_TIMEOUT = 60  # 单步等待上限（秒）
 OK_MESSAGE = "答案\nSTATUS: done\nFILES: none\nTESTS: none\nNOTES: none"
 
 
+def server_env(tmp: Path, codex: Path, agy: Path) -> dict[str, str]:
+    """服务进程的环境变量：继承当前环境，但去掉外面设的 AI_CREW_*（例如 AI_CREW_CODEX_TIMEOUT），再加测试自己的。"""
+    inherited = {k: v for k, v in os.environ.items() if not k.startswith("AI_CREW_")}
+    return {**inherited,
+            "AGY_BIN": str(agy),
+            "CODEX_BIN": str(codex),
+            "AI_CREW_CODEX_JOBS_DIR": str(tmp / "jobs"),
+            "CODEX_HOME": str(tmp / "codex_home")}
+
+
+class ServerEnvTests(unittest.TestCase):
+    def test_inherited_ai_crew_variables_are_dropped(self):
+        tmp = Path("/nonexistent-ai-crew-test")
+        outside = {"AI_CREW_CODEX_TIMEOUT": "1", "AI_CREW_CODEX_JOBS_DIR": "/elsewhere", "AI_CREW_OTHER": "x"}
+        with mock.patch.dict(os.environ, outside):
+            env = server_env(tmp, tmp / "codex", tmp / "agy")
+        self.assertNotIn("AI_CREW_CODEX_TIMEOUT", env)
+        self.assertNotIn("AI_CREW_OTHER", env)
+        self.assertEqual(env["AI_CREW_CODEX_JOBS_DIR"], str(tmp / "jobs"))
+        self.assertEqual(env["PATH"], os.environ["PATH"])  # 其他变量照常继承
+
+
 class StdioServerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -37,11 +60,7 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
         self.params = StdioServerParameters(
             command=sys.executable,
             args=[str(ROOT / "server.py")],
-            env={**os.environ,
-                 "AGY_BIN": str(self.agy),
-                 "CODEX_BIN": str(self.codex),
-                 "AI_CREW_CODEX_JOBS_DIR": str(self.tmp / "jobs"),
-                 "CODEX_HOME": str(self.tmp / "codex_home")},
+            env=server_env(self.tmp, self.codex, self.agy),
         )
 
     async def _with_session(self, body):
@@ -64,6 +83,9 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
         names = [t.name for t in result.tools]
         self.assertEqual(set(names), EXPECTED_TOOLS)
         self.assertEqual(len(names), 11)
+        codex_desc = next(t.description for t in result.tools if t.name == "codex")
+        self.assertIn("write 只能写工作目录和本任务专用的临时目录（TMPDIR），/tmp 不可写，没有网络", codex_desc)
+        self.assertNotIn("系统临时目录", codex_desc)
 
     async def test_stdio_codex_roundtrip(self):
         repo = helpers.make_git_repo(self.tmp / "repo")
