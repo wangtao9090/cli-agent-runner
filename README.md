@@ -1,19 +1,20 @@
 # ai-crew — MCP Server for Claude Code
 
-将 **Gemini CLI**、**GitHub Copilot CLI** 和 **豆包 CLI** 封装为 Codex、Claude Code 等 MCP 客户端可调用的工具。
+将 **GitHub Copilot CLI**、**Codex CLI**、**Antigravity CLI（agy）** 和 **豆包 CLI** 封装为 Codex、Claude Code 等 MCP 客户端可调用的工具。
 
 各工具的常见用途如下。
 
 ```
-Gemini   → 技术调研 / 文档生成（长上下文，输出落地文件）
-Copilot  → Code Review（垂直代码训练，冷酷模式极简输出）
-豆包     → 中文写作、小说润色（按当前账号选择模型）
-Claude   → 决策 + 编码 + 调度（只做高价值事）
+Antigravity → 技术调研 / 文档生成（长上下文，输出落地文件）
+Codex       → 后台子代理：只读分析、在 git 仓库里改代码、审查改动
+Copilot     → Code Review（垂直代码训练，冷酷模式极简输出）
+豆包        → 中文写作、小说润色（按当前账号选择模型）
+Claude      → 决策 + 编码 + 调度（只做高价值事）
 ```
 
 ---
 
-## 工具列表
+## 工具列表（11 个）
 
 | 工具 | 说明 |
 |------|------|
@@ -22,9 +23,12 @@ Claude   → 决策 + 编码 + 调度（只做高价值事）
 | `doubao_models` | 查询当前账号的模型列表，包含 ID、名称和每个模型支持的推理强度 |
 | `doubao` | 使用豆包 CLI 执行一次文本任务，直接返回全文 |
 | `novel_deai` | 小说去 AI 味，支持 Copilot 和豆包。超过 1600 字符时返回后台任务号 |
-| `gemini_research` | 技术调研，完整报告落地 `docs/`，只返回摘要给 Claude |
-| `gemini_analyze_file` | 分析本地文件，结果落地文件 |
-| `gemini_write_doc` | 生成或更新 `.md` 文档，支持覆盖 / 追加 |
+| `antigravity_models` | 查询 Antigravity CLI 今天可用的模型号和名称 |
+| `antigravity_research` | 技术调研，完整报告落地文件，只返回摘要给 Claude |
+| `antigravity_analyze_file` | 分析本地文件，结果落地文件 |
+| `antigravity_write_doc` | 生成或更新 `.md` 文档，支持覆盖 / 追加 |
+| `codex` | 把本机 Codex CLI 当后台子代理：只读分析（`mode=read`）或在 git 仓库里改代码（`mode=write`） |
+| `codex_review` | 让 Codex 只读审查未提交改动、某次提交或相对某分支的改动 |
 
 ---
 
@@ -33,53 +37,98 @@ Claude   → 决策 + 编码 + 调度（只做高价值事）
 ### 前置条件
 
 - Codex、[Claude Code](https://claude.ai/code) 或其他支持 stdio 的 MCP 客户端已安装
-- [GitHub Copilot CLI](https://githubnext.com/projects/copilot-cli) 已安装并认证
-- [Gemini CLI](https://github.com/google-gemini/gemini-cli) 已安装并认证
-- 使用豆包工具时，安装支持 `model list --json` 和 `-p -` 的豆包 CLI，并运行 `doubao login`
+- 以下四个命令行各自装好并登录，用到哪个装哪个：
+  - GitHub Copilot CLI（`copilot`）
+  - Codex CLI（`codex`）
+  - Antigravity CLI（`agy`）
+  - 豆包 CLI（`doubao`，需要支持 `model list --json` 和 `-p -`，并运行 `doubao login`）
 
-### 步骤
+### 安装步骤
 
 ```bash
-# 1. 克隆到 Claude MCP 目录
-git clone https://github.com/wangtao9090/ai-crew.git ~/.claude/mcp-servers/ai-crew
+# 1. 克隆（<AI_CREW_DIR> 是你放它的目录，下文同）
+git clone https://github.com/wangtao9090/ai-crew.git <AI_CREW_DIR>
 
 # 2. 创建虚拟环境并安装依赖
-cd ~/.claude/mcp-servers/ai-crew
+cd <AI_CREW_DIR>
 python3.11 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-
-# 3. 添加到 Claude Code 全局配置（~/.claude.json）
 ```
 
-在 `~/.claude.json` 的 `mcpServers` 中添加：
+服务启动时会自己把 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin` 和系统目录补进 `PATH`，注册时不需要再传 `PATH`。
 
-```json
-"ai-crew": {
-  "command": "/Users/你的用户名/.claude/mcp-servers/ai-crew/.venv/bin/python3.11",
-  "args": ["/Users/你的用户名/.claude/mcp-servers/ai-crew/server.py"],
-  "env": {
-    "PATH": "/Users/你的用户名/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-  }
-}
+### 在 Claude Code 里注册
+
+```bash
+claude mcp add --transport stdio --scope user ai-crew -- <AI_CREW_DIR>/.venv/bin/python3.11 <AI_CREW_DIR>/server.py
 ```
+
+### 在 Codex 里注册
+
+在 `~/.codex/config.toml` 中添加：
+
+```toml
+[mcp_servers.ai-crew]
+command = "<AI_CREW_DIR>/.venv/bin/python3.11"
+args = ["<AI_CREW_DIR>/server.py"]
+tool_timeout_sec = 1860
+```
+
+`tool_timeout_sec` 要比一次调用最长的等待时间（1500 秒）更长，所以填 1860。
+
+### 升级说明
+
+0.5.0 起三个 `gemini_*` 工具改名为 `antigravity_*`（`gemini_research` → `antigravity_research`，`gemini_analyze_file` → `antigravity_analyze_file`，`gemini_write_doc` → `antigravity_write_doc`），底层命令行从 Gemini CLI 换成 Antigravity CLI。凡是引用旧名字的地方（例如技能或提示词里的 `mcp__ai-crew__gemini_write_doc`）都要跟着改。同时新增 `antigravity_models`、`codex`、`codex_review`。
 
 ---
 
 ## Token 优化策略
 
-**Gemini 输出强制落地文件**：所有 `gemini_*` 工具的完整输出写入本地 `.md` 文件，Claude 只收到摘要（≤40 行）+ 文件路径，避免长文本撑大 Context Window。
+**Antigravity 输出强制落地文件**：所有 `antigravity_*` 调研和文档工具的完整输出写入本地 `.md` 文件，Claude 只收到摘要（≤40 行）+ 文件路径，避免长文本撑大 Context Window。
 
 **Copilot 冷酷模式**：`copilot_review` 预置严格 prompt，禁止客套话，只输出可操作的修改意见，大幅减少 Claude 的阅读成本。
 
 **推荐工作流**：
 
 ```
-需求 → gemini_research（output_dir 指向项目 docs/）
-     → Claude 读摘要，开始编码
-     → copilot_review（审查）
+需求 → antigravity_research（output_dir 指向项目 docs/）
+     → Claude 读摘要，定方案
+     → codex（mode=write，交给 Codex 在工作树里实现）
+     → Claude 检查改动，自己提交
+     → codex_review / copilot_review（审查）
      → Claude 修复
      → 完成
 ```
+
+---
+
+## Codex 子代理
+
+`codex` 和 `codex_review` 把本机 Codex CLI 当后台子代理用，命令行里的安全约定由工具固定，调用方改不了：
+
+- 不加载用户自己的 Codex 配置，每次都显式指定沙箱，审批策略固定为从不询问。
+- `mode=read`（默认）：沙箱只读，只能看不能改。
+- `mode=write`：只能写工作目录和系统临时目录，没有网络。工作目录里的 `.git` 是只读的，所以 Codex 提交不了；改动留在工作区，由调用方检查后自己提交。
+- `write` 只能用在 git 仓库或工作树里，同一个仓库同一时间只允许一个写入任务。
+- 自动告诉 Codex 这是非交互子代理、方案已批准、不要提交推送，并要求它用 `STATUS` / `FILES` / `TESTS` / `NOTES` 四行收尾。
+- `codex_review` 永远只读。
+
+### 长任务：取结果和取消
+
+调用会先等 `wait_sec` 秒（默认 30，最多 1500）。没跑完就返回任务号，任务继续在后台运行，不受这次调用结束的影响：
+
+```text
+codex({"prompt":"任务书……","cwd":"<项目目录>","mode":"write"})
+codex({"job":"返回的任务号","wait_sec":300})        # 继续等，跑完就返回结果
+codex({"job":"返回的任务号","cancel":true})          # 取消
+codex({"prompt":"接着改……","cwd":"<项目目录>","mode":"write","session":"上次返回的会话号"})   # 续聊
+```
+
+任务书要写清：目标、涉及的文件或范围、完成标准、要跑的测试。
+
+### 日志目录
+
+每个任务一个目录，默认在 `~/.claude/reviews/codex_jobs/`，里面有任务描述、事件流、错误输出和结果。任务目录不会自动清理，已经结束的可以随时删除。
 
 ---
 
@@ -87,11 +136,13 @@ python3.11 -m venv .venv
 
 | 环境变量 | 说明 | 默认值 |
 |----------|------|--------|
+| `CODEX_BIN` | Codex CLI 路径。设置后只用这个值，不再去别处找 | `codex`（从 PATH 查找） |
+| `AGY_BIN` | Antigravity CLI（`agy`）路径。设置后只用这个值 | `agy`（从 PATH 查找） |
+| `AI_CREW_CODEX_TIMEOUT` | 单个 Codex 任务的最长运行秒数，超时会被终止 | `3600` |
+| `AI_CREW_CODEX_JOBS_DIR` | Codex 任务目录（日志和结果）的位置 | `~/.claude/reviews/codex_jobs` |
 | `DOUBAO_BIN` | 豆包 CLI 路径，桌面客户端找不到命令时可填写绝对路径 | `doubao`（从 PATH 查找） |
-| `GEMINI_CLI_CLIENT_ID` | 自定义 OAuth App Client ID | Gemini CLI 官方公开值 |
-| `GEMINI_CLI_CLIENT_SECRET` | 自定义 OAuth App Client Secret | Gemini CLI 官方公开值 |
 
-Gemini 认证凭证从 `~/.gemini/oauth_creds.json` 读取（由 `gemini auth login` 生成）。
+Codex 的默认模型取自 `$CODEX_HOME/config.toml`（`CODEX_HOME` 默认 `~/.codex`）里最上层的 `model`，默认推理强度是 `medium`；调用时用 `model`、`effort` 参数覆盖。Antigravity 的认证由 `agy` 自己管理。
 
 ### 通过豆包写作和润色
 
@@ -104,6 +155,23 @@ novel_deai({"job":"提交时返回的任务号"})
 ```
 
 省略豆包模型和强度时使用该账号及模型的默认值。`novel_deai` 省略 `provider` 时沿用 Copilot 和原有默认参数。通用 `doubao` 调用在临时目录中独立运行，直接将素材放进提示词。整章原创可能需要数分钟，可在 Codex 的 `[mcp_servers.ai-crew]` 配置里设置 `tool_timeout_sec = 1860`。
+
+---
+
+## 测试
+
+测试用 `unittest`，全部使用假命令，不会调用真实的 `codex` 和 `agy`：
+
+```bash
+cd <AI_CREW_DIR>
+.venv/bin/python3.11 -m unittest discover -s tests -v
+```
+
+## 打包
+
+```bash
+./build-mcpb.sh      # 产物：dist/ai-crew-<version>.mcpb
+```
 
 ---
 

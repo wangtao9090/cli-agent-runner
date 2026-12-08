@@ -1,9 +1,9 @@
 {
   "manifest_version": "0.3",
   "name": "ai-crew",
-  "display_name": "AI Crew — Copilot + Gemini + 豆包",
-  "version": "0.4.0",
-  "description": "通过已登录的 Copilot、Gemini 和豆包 CLI 完成代码审查、调研、写作与小说润色。豆包支持查询当前账号的模型与推理强度。",
+  "display_name": "AI Crew — Copilot + Codex + Antigravity + 豆包",
+  "version": "0.5.0",
+  "description": "通过已登录的 Copilot、Codex、Antigravity 和豆包 CLI 完成代码审查、子代理编码、调研、写作与小说润色。Codex 作为后台子代理运行，长任务可凭任务号取回；豆包和 Antigravity 支持查询当前账号的模型。",
   "author": {
     "name": "wangtao"
   },
@@ -31,11 +31,14 @@
     { "name": "doubao_models", "description": "查询本机豆包账号的模型、ID 和各模型的推理强度" },
     { "name": "doubao", "description": "使用指定的豆包 CLI 模型处理提示词并返回全文" },
     { "name": "novel_deai", "description": "中文小说去 AI 味改写，支持 Copilot 和豆包，长章可通过任务号取回" },
-    { "name": "gemini_research", "description": "Gemini CLI 技术调研，报告落地文件只回摘要" },
-    { "name": "gemini_analyze_file", "description": "Gemini CLI 分析本地文件，结果落地文件" },
-    { "name": "gemini_write_doc", "description": "Gemini 生成/更新 .md 文档" }
+    { "name": "antigravity_models", "description": "查询 Antigravity CLI 今天可用的模型号和名称" },
+    { "name": "antigravity_research", "description": "Antigravity CLI 技术调研，报告落地文件只回摘要" },
+    { "name": "antigravity_analyze_file", "description": "Antigravity CLI 分析本地文件，结果落地文件" },
+    { "name": "antigravity_write_doc", "description": "Antigravity CLI 生成/更新 .md 文档" },
+    { "name": "codex", "description": "把本机 Codex CLI 当后台子代理：只读分析或在 git 仓库里改代码，长任务凭任务号取回" },
+    { "name": "codex_review", "description": "让 Codex 只读审查未提交改动、某次提交或相对某分支的改动" }
   ],
-  "keywords": ["copilot", "gemini", "doubao", "code-review", "novel", "去AI味", "deai"],
+  "keywords": ["copilot", "codex", "antigravity", "doubao", "code-review", "novel", "去AI味", "deai"],
   "compatibility": {
     "platforms": ["darwin"]
   }

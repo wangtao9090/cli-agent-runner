@@ -14,6 +14,7 @@ cp mcpb/manifest.json "$STAGE/manifest.json"          # 必须在 zip 根目录
 cp server.py          "$STAGE/server.py"              # 入口（${__dirname}/server.py）
 cp requirements.txt   "$STAGE/requirements.txt" 2>/dev/null || true
 cp cli_env.py        "$STAGE/cli_env.py"                # server.py 依赖
+cp codex_runner.py    "$STAGE/codex_runner.py"          # server.py 依赖（Codex 子代理）
 cp README.md          "$STAGE/README.md" 2>/dev/null || true
 
 # 校验 manifest 合法
