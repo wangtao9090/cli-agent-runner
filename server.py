@@ -21,6 +21,7 @@ import shutil
 import json
 import uuid
 import threading
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -73,6 +74,14 @@ KNOWN_AGY_MODELS: list[tuple[str, str]] = [
     ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
     ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
 ]
+
+# agy 是代理，会自己决定调用 Bash 之类的工具；plan 模式下这类调用被无人值守地拒绝，整轮没有产出。
+# 所以每个提示词前面都加这段固定说明（原文照用），把约束先告诉它。
+AGY_PREAMBLE = "【调用方说明】这是一次无人值守的只读调用：不能运行命令（包括 Bash），不能新建或修改任何文件。可以读取提示词里用 @ 引用的文件。请直接用文字给出完整答复；如果缺少必要的信息，就在答复里说明缺什么。"
+# antigravity_write_doc 在固定说明里多加的一行
+AGY_DOC_NOTE = "请只输出文档正文（Markdown），不要尝试保存文件，保存由调用方完成。"
+# 因为调用了不允许的工具而失败时，重试那一次接在固定说明后面的一行；{names} 是被拒工具的显示名，用"、"连接
+AGY_RETRY_NOTE = "上一次尝试因为调用了不允许的工具（{names}）而中断。这一次不要调用任何工具，直接用文字回答。"
 
 # ── Copilot 配置 ─────────────────────────────────────────────────────────────
 COPILOT_BIN    = os.path.expanduser("~/.local/bin/copilot")
@@ -183,11 +192,32 @@ def list_agy_models() -> dict:
     return {"ok": True, "models": models, "error": ""}
 
 
+def agy_prompt(prompt: str, notes: Sequence[str] = ()) -> str:
+    """发给 agy 的完整提示词：固定说明，notes 每条一行接在后面，空一行，再是【任务】和原提示词。"""
+    return "\n".join([AGY_PREAMBLE, *notes]) + "\n\n【任务】\n" + prompt
+
+
+def _denied_names(denied: list) -> list[str]:
+    """被拒操作的显示名（没有就用操作名），去重、保持顺序。"""
+    names: list[str] = []
+    for d in denied:
+        if not isinstance(d, dict):
+            continue
+        name = d.get("display_name") or d.get("action")
+        if isinstance(name, str) and name.strip() and name.strip() not in names:
+            names.append(name.strip())
+    return names or ["未知工具"]
+
+
 def run_agy(prompt: str, model: str | None = None, timeout: int = AGY_TIMEOUT,
-            *, read_files: list[str] | None = None) -> dict:
+            *, read_files: list[str] | None = None, notes: Sequence[str] = ()) -> dict:
     """用 Antigravity CLI 跑一次只读（plan 模式）任务。
 
     返回 {"ok": bool, "text": str, "error": str, "usage": dict | None}。
+    提示词前面自动加固定说明（AGY_PREAMBLE）；notes 是接在固定说明后面的附加行。
+    如果它因为调用了不允许的工具而失败，就在说明里点名这些工具、要求直接用文字回答，自动重试一次；
+    重试仍失败时返回重试的失败信息，开头注明"已自动重试一次"。
+    其他失败（超时、退出码非 0、status 不是 SUCCESS、空答复）不重试。超时按每一次尝试分别计算。
     在全新的空目录里运行，避免它读到无关文件；提示词里需要的内容要自己写进去。
     read_files：需要放行读取的文件绝对路径。plan 模式下读工作目录以外的文件会被无人值守地拒绝，
     所以逐个文件放行；路径含括号时规则语法无法安全表达，改为把其父目录加进工作区。
@@ -206,17 +236,32 @@ def run_agy(prompt: str, model: str | None = None, timeout: int = AGY_TIMEOUT,
         for p in read_files:
             if p not in safe:
                 cmd += ["--add-dir", str(Path(p).parent)]
-    cmd += ["-p", prompt]
 
+    result, denied = _agy_attempt(cmd, agy_prompt(prompt, notes), timeout)
+    if not denied:
+        return result
+    retry_note = AGY_RETRY_NOTE.format(names="、".join(denied))
+    retry, _ = _agy_attempt(cmd, agy_prompt(prompt, [*notes, retry_note]), timeout)
+    if retry["ok"]:
+        return retry
+    return {**retry, "error": f"已自动重试一次，仍然失败：{retry['error']}"}
+
+
+def _agy_attempt(cmd: list[str], prompt: str, timeout: int) -> tuple[dict, list[str]]:
+    """跑一次 agy 并解析结果。
+
+    返回 (结果, 被拒工具的显示名)。只有"因为调用了不允许的工具而失败"时第二项才非空，
+    调用方据此决定要不要重试。
+    """
     workdir = tempfile.mkdtemp(prefix="ai-crew-agy-")
     try:
         try:
-            result = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True,
+            result = subprocess.run([*cmd, "-p", prompt], cwd=workdir, capture_output=True, text=True,
                                     timeout=timeout, stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
-            return {"ok": False, "text": "", "error": f"Antigravity 超时（{timeout} 秒）", "usage": None}
+            return {"ok": False, "text": "", "error": f"Antigravity 超时（{timeout} 秒）", "usage": None}, []
         except Exception as e:  # noqa: BLE001 - 工具处理不向外抛异常
-            return {"ok": False, "text": "", "error": f"Antigravity 执行出错：{e}", "usage": None}
+            return {"ok": False, "text": "", "error": f"Antigravity 执行出错：{e}", "usage": None}, []
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
@@ -238,21 +283,22 @@ def run_agy(prompt: str, model: str | None = None, timeout: int = AGY_TIMEOUT,
         return {"ok": False, "text": text, "error": error, "usage": usage}
 
     if result.returncode != 0:
-        return fail(stderr[-500:] or result.stdout.strip()[:500] or f"退出码 {result.returncode}")
+        return fail(stderr[-500:] or result.stdout.strip()[:500] or f"退出码 {result.returncode}"), []
     status = payload.get("status")
     if status is not None and status != "SUCCESS":
-        return fail(f"Antigravity 状态为 {status}。{stderr[-500:]}".strip())
+        return fail(f"Antigravity 状态为 {status}。{stderr[-500:]}".strip()), []
     denied = payload.get("denied_actions")
     if isinstance(denied, list) and denied:
         # 有被拒的操作就是在那一步停住了，即使有答复也只是动手之前的半句话
-        names = "、".join(str(d.get("display_name", "")) for d in denied if isinstance(d, dict))
-        hint = f"它想使用「{names}」，只读模式不允许。请把需要的内容直接写进提示词，或换一个不需要运行命令的问法。"
+        names = _denied_names(denied)
+        hint = (f"它想使用「{'、'.join(names)}」，只读模式不允许。"
+                "请把需要的内容直接写进提示词，或换一个不需要运行命令的问法。")
         if not text:
-            return fail(f"Antigravity 没有产出：{hint}")
-        return fail(f"Antigravity 的答复不完整：{hint}\n它已给出的部分：{text[:500]}")
+            return fail(f"Antigravity 没有产出：{hint}"), names
+        return fail(f"Antigravity 的答复不完整：{hint}\n它已给出的部分：{text[:500]}"), names
     if not text:
-        return fail(f"Antigravity 没有产出。{stderr[-500:]}".strip())
-    return {"ok": True, "text": text, "error": "", "usage": usage}
+        return fail(f"Antigravity 没有产出。{stderr[-500:]}".strip()), []
+    return {"ok": True, "text": text, "error": "", "usage": usage}, []
 
 
 def _doubao_result(args: list[str], prompt: str | None = None) -> dict:
@@ -1029,6 +1075,8 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
             return [types.TextContent(type="text", text="❌ file_path 需要绝对路径")]
         if not given.exists():
             return [types.TextContent(type="text", text=f"❌ 文件不存在：{given}")]
+        if not given.is_file():
+            return [types.TextContent(type="text", text=f"❌ 不是文件：{given}")]
         file_path = given.resolve()
         # 解析前后路径不同（如 /tmp 与 /private/tmp）时两个都放行
         read_files = list(dict.fromkeys([str(file_path), str(given)]))
@@ -1071,7 +1119,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
                 f"（若原文档超过 8000 字符，后续内容已截断，请保持整体结构一致）"
             )
 
-        result = await asyncio.to_thread(run_agy, full_prompt, arguments.get("model"))
+        result = await asyncio.to_thread(run_agy, full_prompt, arguments.get("model"), notes=(AGY_DOC_NOTE,))
         if not result["ok"]:
             return [types.TextContent(type="text", text=f"❌ {result['error']}")]
 
