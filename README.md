@@ -40,6 +40,10 @@ codex mcp add ai-crew -- "$repo/.venv/bin/python" "$repo/server.py"
 
 CLI 返回真实会话号时，可用相同 `cli`、返回的有效 `cwd`、`session` 和新任务书续聊。省略 `mode` 会沿用已登记的权限。切换档位要发新任务。读代码和评审使用 `mode=read` 并在任务书指定审查范围。
 
+```json
+{"cli":"codex","cwd":"/absolute/effective-directory","session":"上次任务的会话号","prompt":"继续核对上次提到的缺失证据。"}
+```
+
 结果包括 CLI、档位、任务号、状态，以及能够取得的会话、模型、推理强度、用量和改动。答复超过 80 行时显示前 40 行和全文文件位置。推理强度的回显是调用请求；CLI 没有报告实际用了多少推理时，结果不推断它。
 
 ## 权限和工作树
@@ -50,20 +54,24 @@ CLI 返回真实会话号时，可用相同 `cli`、返回的有效 `cwd`、`ses
 | --- | --- | --- | --- |
 | Codex | `read-only` | `workspace-write`，允许工作目录和任务私有 `TMPDIR`，禁止写 `/tmp`，默认无网络 | `danger-full-access` |
 | Copilot | 原生只读工具清单 | 原生沙箱、路径和临时目录限制 | `--allow-all` |
-| Antigravity | `plan`，特定工具拒绝会在原任务剩余时限内尝试一次文本结果 | `accept-edits` 和原生沙箱 | `--dangerously-skip-permissions` |
-| 豆包 | 原生 ACP 默认审批，允许只读，拒绝写入和命令执行 | 当前版本无法限制仓外写入 | 原生全权限参数 |
-| Claude Code | Safe Mode、原生只读工具清单、非交互权限提示关闭 | Safe Mode、`acceptEdits` 和原生命令沙箱 | `--dangerously-skip-permissions` |
-| CodeBuddy | 禁用用户设置与 MCP，给原生只读文件工具 | 当前版本的编辑工具可以越界写，write 暂不可用 | `--permission-mode bypassPermissions` |
+| Antigravity | `plan`，特定工具拒绝会在原任务剩余时限内尝试一次文本结果 | `accept-edits` 和原生沙箱。本机验证了参数，仓外写入实测受地区报错阻挡 | `--dangerously-skip-permissions` |
+| 豆包 | 原生 ACP 默认审批，允许只读，拒绝写入和命令执行 | 当前版本无法限制仓外写入，启动前拒绝 | 原生全权限参数 |
+| Claude Code | Safe Mode、原生只读工具清单、非交互权限提示关闭 | Safe Mode、`acceptEdits` 和原生命令沙箱。本机确认初始化开启沙箱，真实写入实测受周配额阻挡 | `--dangerously-skip-permissions` |
+| CodeBuddy | 禁用用户设置与 MCP，给原生只读文件工具 | 当前版本的编辑工具可以越界写，启动前拒绝 | `--permission-mode bypassPermissions` |
 
-受限档需要 CLI 具备相应能力。无法验证边界的档位会报告限制，CLI 的组织或账号规则仍生效。
+各 CLI 仍受自己的组织和账号规则限制。Antigravity 的只读与写入档已核对启动参数，当前账号返回地区错误，尚无本机完整读写证据。
 
 `write` 要求 Git 仓库。`full` 可以用在普通目录。两档在 Git 仓库里按工作树互斥，完成后报告从任务前后快照看到的改动；同一工作树里来自其他进程的改动也可能列出。普通目录及 Git 仓库之外的改动无法统计。
 
 传 `worktree=true` 会从当前 `HEAD` 新建 `ai-crew/<任务号>` 分支和工作树，并保留工作树供核对。原检出未提交的内容不会进入新工作树。结果会给出路径和分支，续聊沿用该路径。
 
+```json
+{"cli":"copilot","cwd":"/absolute/project","mode":"write","worktree":true,"prompt":"按任务书修复文本校验逻辑并运行测试。"}
+```
+
 ## 模型目录
 
-`agent_models` 列出模型 ID、显示名、CLI 公布的可用推理强度、默认值和查询状态。不同 CLI 可报告账号目录、会话目录或候选项。资料只够判断全局档位时，目录标记为全局。部分 CLI 会自行校验目录外模型或组织权限。
+`agent_models` 列出模型 ID、显示名、CLI 公布的可用推理强度、默认值和查询状态。不同 CLI 可报告账号目录、会话目录或候选项。资料只够判断全局档位时，目录标记为全局。部分 CLI 会自行校验目录外模型或组织权限。Antigravity 已公布同族档位变体时，基础模型加 `effort` 只选择实际存在的变体。缺少该档时先刷新目录，再报告可选档。
 
 每次 MCP 服务启动，即使缓存仍有效，也在后台向各 CLI 刷新目录。持续运行时以本次启动为起点，每满 24 小时再刷新。CLI 版本变化或派发遇到未知模型时会额外尝试查询。手动刷新可以针对指定 CLI 或全部，不会重置定时周期：
 
