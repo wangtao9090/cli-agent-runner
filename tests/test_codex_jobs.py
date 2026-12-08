@@ -131,7 +131,7 @@ class JobsTestBase(unittest.TestCase):
         return directory
 
     def foreign_sleep(self) -> subprocess.Popen:
-        proc = subprocess.Popen(["sleep", "30"])
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)  # 自成进程组组长，才能验证 killpg 防线
 
         def stop():
             proc.kill()
@@ -384,6 +384,26 @@ class PidIdentityTests(JobsTestBase):
         job_id = "cx-20200101-000000-abcdef"
         self.manual_job(job_id, created_ago=60, pids=foreign.pid)
         self.assertEqual(cr.job_status(job_id)["state"], "lost")
+
+    def test_pid_belongs_false_on_permission_error(self):
+        directory = self.tmp / "jobs" / "cx-20200101-000002-abcdef"
+        # 命令行里带着任务目录的真进程：正常情况下认得
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", str(directory)])
+        self.addCleanup(lambda: (proc.kill(), proc.wait()))
+        self.wait_for(lambda: cr._pid_belongs(proc.pid, directory), "进程被认作任务进程")
+        # os.kill(pid, 0) 报 EPERM（别的用户的进程）时必须不认
+        with mock.patch.object(cr.os, "kill", side_effect=PermissionError):
+            self.assertFalse(cr._pid_belongs(proc.pid, directory))
+
+    def test_lost_job_still_shows_error_text(self):
+        foreign = self.foreign_sleep()
+        job_id = "cx-20200101-000003-abcdef"
+        directory = self.manual_job(job_id, created_ago=60, pids=foreign.pid)
+        (directory / "stderr.log").write_text("boom happened\n", encoding="utf-8")
+        out = cr.format_status(cr.job_status(job_id))
+        self.assertIn("任务中断", out)
+        self.assertIn("错误：", out)
+        self.assertIn("boom happened", out)
 
     def test_cancel_never_signals_foreign_process(self):
         foreign = self.foreign_sleep()

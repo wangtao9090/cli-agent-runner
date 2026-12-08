@@ -399,10 +399,8 @@ def _pid_belongs(pid: int, directory: Path) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    except PermissionError:
-        pass  # 进程存在但不是我们的；下面看命令行
     except OSError:
-        return False
+        return False  # 含 PermissionError：同一用户的进程不会 EPERM，那只能是别人的进程
     try:
         result = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)],
                                 capture_output=True, text=True, timeout=10)
@@ -848,20 +846,19 @@ def format_status(status: dict) -> str:
     else:
         lines.append("⚠️ 任务中断：监督进程已不在，没有留下结果")
     lines.append(f"任务号：{job_id}")
-    if state != "lost":
-        reasons: list[str] = []
-        if result and result.get("error"):
-            reasons.append(str(result["error"]))
-        if events["errors"]:
-            reasons.append("；".join(events["errors"]))
-        elif not reasons:
-            tail = _tail_lines(directory / "stderr.log", 15)
-            if tail:
-                reasons.append(tail)
-        if state == "failed" and result and result.get("exit_code") == 0 and not has_message:
-            reasons.insert(0, "没有产出")
-        if reasons:
-            lines.append("错误：" + "\n".join(reasons))
+    reasons: list[str] = []
+    if result and result.get("error"):
+        reasons.append(str(result["error"]))
+    if events["errors"]:
+        reasons.append("；".join(events["errors"]))
+    elif not reasons:
+        tail = _tail_lines(directory / "stderr.log", 15)
+        if tail:
+            reasons.append(tail)
+    if state == "failed" and result and result.get("exit_code") == 0 and not has_message:
+        reasons.insert(0, "没有产出")
+    if reasons:
+        lines.append("错误：" + "\n".join(reasons))
     shown = message.strip() if has_message else (events["last_agent_message"] or "").strip()
     if shown:
         lines.append("")
