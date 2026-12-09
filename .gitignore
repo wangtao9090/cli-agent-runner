@@ -6,21 +6,21 @@ __pycache__/
 venv/
 *.egg-info/
 
-# 运行时生成的输出目录（落地文件，不入库）
+# Output directories generated at runtime
 research/
 reviews/
 docs/
 
-# 认证凭证（绝对不能入库）
+# Local authentication credentials
 oauth_creds.json
 *.token
 .env
 
-# .mcpb 打包暂存目录（产物在 dist/，暂存不入库）
+# MCP bundle staging directory (finished bundles go in dist/)
 build/
 
 # macOS
 .DS_Store
 
-# 本地凭证（不入库）
+# Local credential module
 credentials_local.py
