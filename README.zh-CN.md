@@ -1,0 +1,104 @@
+# CLI Agent Runner
+
+[English](README.md) | 简体中文
+
+CLI Agent Runner 是一个 stdio MCP 服务。它把任务书派给本机的 Codex、Copilot、Antigravity、豆包、Claude Code 或 CodeBuddy。调用方决定用哪个 CLI、选择什么模型和推理强度，以及如何验收和使用结果。
+
+## 安装
+
+当前面向 macOS，源码运行需要 Python 3.11 或更新版本。按需安装并登录要使用的 CLI，其他 CLI 不影响派发。Antigravity 的命令名是 `agy`。
+
+在 CLI Agent Runner 仓库根目录运行：
+
+```bash
+python3.11 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+repo=$(pwd -P)
+claude mcp add --scope user cli-agent-runner -- "$repo/.venv/bin/python" "$repo/server.py"
+codex mcp add cli-agent-runner -- "$repo/.venv/bin/python" "$repo/server.py"
+```
+
+从 0.6.x 的 `ai-crew` 升级时，将 Claude Code 和 Codex 中已有的注册键改为 `cli-agent-runner`，沿用启动命令、仓库路径和原有环境变量。项目权限中使用完整工具名的条目也要同步改名，例如 Claude Code 的 `mcp__cli-agent-runner__agent` 和 `mcp__cli-agent-runner__agent_models`。重开客户端会话后即可使用新名称。
+
+沿用同一个 `AI_CREW_DATA_DIR`（默认 `~/.claude/ai-crew`）时，可用原任务号继续查询任务，也可用原 CLI、会话号和有效工作目录续聊。
+
+Claude 桌面端可安装 `dist/cli-agent-runner-0.7.1.mcpb`。已安装 `ai-crew` 扩展时，先停用旧扩展，再安装新版。扩展使用 uv 管理 Python 依赖，入口和依赖声明包含在包内。
+
+用 `bash build-mcpb.sh` 重新打包。用 `.venv/bin/python -m unittest discover -s tests -v` 运行离线测试。
+
+## 派发与取回任务
+
+`agent` 新任务需要 `cli`、完整 `prompt` 和绝对 `cwd`。`cli` 可用 `codex`、`copilot`、`antigravity`、`doubao`、`claude`、`codebuddy`。用 `model` 和 `effort` 指定模型和推理强度，省略时由 CLI 自己决定。Codex 未指定模型时先读本机配置的顶层 `model`。
+
+```json
+{"cli":"codex","mode":"read","cwd":"/absolute/project","prompt":"阅读 README，整理本地验证步骤，并指出尚无验证证据的地方。","wait_sec":0}
+```
+
+响应给出任务号。`wait_sec` 默认 30 秒，取值 0–1500，等待窗口与任务时限独立。等待窗口结束时，已派任务继续运行。凭任务号查询、继续等待或取消：
+
+```json
+{"job":"ag-YYYYMMDD-HHMMSS-xxxxxx","wait_sec":30}
+```
+
+```json
+{"job":"ag-YYYYMMDD-HHMMSS-xxxxxx","cancel":true}
+```
+
+CLI 返回真实会话号时，可用相同 `cli`、返回的有效 `cwd`、`session` 和新任务书续聊。省略 `mode` 会沿用已登记的权限。切换档位要发新任务。读代码和评审使用 `mode=read` 并在任务书指定审查范围。
+
+```json
+{"cli":"codex","cwd":"/absolute/effective-directory","session":"上次任务的会话号","prompt":"继续核对上次提到的缺失证据。"}
+```
+
+结果包括 CLI、档位、任务号、状态，以及能够取得的会话、模型、推理强度、用量和改动。答复超过 80 行时显示前 40 行和全文文件位置。推理强度的回显是调用请求；CLI 没有报告实际用了多少推理时，结果不推断它。
+
+## 权限和工作树
+
+**新任务省略 `mode` 时使用 `full`。** 这个档位使用 CLI 的原生全权限方式，可能联网或写工作目录以外。调用方在任务书写清任务范围，并自行处理提交、推送和部署。CLI Agent Runner 不会替任务自动执行这些操作。
+
+| CLI | `read` | `write` | `full` |
+| --- | --- | --- | --- |
+| Codex | `read-only` | `workspace-write`，允许工作目录和任务私有 `TMPDIR`，禁止写 `/tmp`，默认无网络 | `danger-full-access` |
+| Copilot | 原生只读工具清单 | 原生沙箱、路径和临时目录限制 | `--allow-all` |
+| Antigravity | `plan`，特定工具拒绝会在原任务剩余时限内尝试一次文本结果 | `accept-edits` 和原生沙箱。已核对启动参数，仓外写入限制仍待端到端验证 | `--dangerously-skip-permissions` |
+| 豆包 | 原生 ACP 默认审批，允许只读，拒绝写入和命令执行 | 当前版本无法限制仓外写入，启动前拒绝 | 原生全权限参数 |
+| Claude Code | Safe Mode、原生只读工具清单、非交互权限提示关闭 | Safe Mode、`acceptEdits` 和原生命令沙箱。已确认初始化开启沙箱，写入实测曾受配额限制 | `--dangerously-skip-permissions` |
+| CodeBuddy | 禁用用户设置与 MCP，给原生只读文件工具 | 当前版本的编辑工具可以越界写，启动前拒绝 | `--permission-mode bypassPermissions` |
+
+各 CLI 仍受自己的组织和账号规则限制。
+
+`write` 要求 Git 仓库。`full` 可以用在普通目录。两档在 Git 仓库里按工作树互斥，完成后报告从任务前后快照看到的改动；同一工作树里来自其他进程的改动也可能列出。普通目录及 Git 仓库之外的改动无法统计。
+
+传 `worktree=true` 会从当前 `HEAD` 新建 `cli-agent-runner/<任务号>` 分支和工作树，并保留工作树供核对。原检出未提交的内容不会进入新工作树。结果会给出路径和分支，续聊沿用该路径。
+
+```json
+{"cli":"copilot","cwd":"/absolute/project","mode":"write","worktree":true,"prompt":"按任务书修复文本校验逻辑并运行测试。"}
+```
+
+## 模型目录
+
+`agent_models` 列出模型 ID、显示名、CLI 公布的可用推理强度、默认值和查询状态。不同 CLI 可报告账号目录、会话目录或候选项。资料只够判断全局档位时，目录标记为全局。部分 CLI 会自行校验目录外模型或组织权限。Antigravity 已公布同族档位变体时，基础模型加 `effort` 只选择实际存在的变体。缺少该档时先刷新目录，再报告可选档。
+
+每次 MCP 服务启动，即使缓存仍有效，也在后台向各 CLI 刷新目录。持续运行时以本次启动为起点，每满 24 小时再刷新。CLI 版本变化或派发遇到未知模型时会额外尝试查询。手动刷新可以针对指定 CLI 或全部，不会重置定时周期：
+
+```json
+{"cli":"codebuddy","refresh":true}
+```
+
+```json
+{"refresh":true}
+```
+
+省略 `refresh` 时读取缓存；查询失败时保留上次成功目录，并附最近刷新状态和原因。所有模型和推理强度数据来自本机 CLI，更新清单无需升级 CLI Agent Runner。
+
+## 本地数据与配置
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `AI_CREW_DATA_DIR` | 任务、日志、会话登记和目录缓存的本机位置，默认 `~/.claude/ai-crew` |
+| `AI_CREW_TIMEOUT` | 每个任务的最长执行秒数，默认 3600 |
+| `CODEX_BIN`、`COPILOT_BIN`、`AGY_BIN`、`DOUBAO_BIN`、`CLAUDE_BIN`、`CODEBUDDY_BIN` | 按需覆盖 PATH 中的可执行文件 |
+
+这两个 `AI_CREW_*` 变量和默认目录沿用旧名称，以便现有安装继续读写原有数据。自定义 `AI_CREW_DATA_DIR` 时请使用绝对路径。
+
+Claude Code 与 Codex 的 MCP 服务各自运行。两边使用同一数据目录时，共享任务记录、会话登记和模型目录缓存。

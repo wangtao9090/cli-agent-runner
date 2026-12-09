@@ -1,12 +1,14 @@
 # CLI Agent Runner
 
-CLI Agent Runner 是一个 stdio MCP 服务。它把任务书派给本机的 Codex、Copilot、Antigravity、豆包、Claude Code 或 CodeBuddy。调用方决定用哪个 CLI、选择什么模型和推理强度，以及如何验收和使用结果。
+English | [简体中文](https://github.com/wangtao9090/cli-agent-runner/blob/main/README.zh-CN.md)
 
-## 安装
+CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to local instances of Codex, Copilot, Antigravity, Doubao, Claude Code, or CodeBuddy. The caller chooses the CLI, model, and reasoning effort, then decides how to verify and use the result.
 
-当前面向 macOS，源码运行需要 Python 3.11 或更新版本。按需安装并登录要使用的 CLI，其他 CLI 不影响派发。Antigravity 的命令名是 `agy`。
+## Installation
 
-在 CLI Agent Runner 仓库根目录运行：
+The server currently targets macOS. Running it from source requires Python 3.11 or later. Install and sign in to the CLIs you plan to use. You can submit tasks even if the other CLIs are missing. The Antigravity executable is named `agy`.
+
+Run these commands from the repository root.
 
 ```bash
 python3.11 -m venv .venv
@@ -16,23 +18,23 @@ claude mcp add --scope user cli-agent-runner -- "$repo/.venv/bin/python" "$repo/
 codex mcp add cli-agent-runner -- "$repo/.venv/bin/python" "$repo/server.py"
 ```
 
-从 0.6.x 的 `ai-crew` 升级时，将 Claude Code 和 Codex 中已有的注册键改为 `cli-agent-runner`，沿用启动命令、仓库路径和原有环境变量。项目权限中使用完整工具名的条目也要同步改名，例如 Claude Code 的 `mcp__cli-agent-runner__agent` 和 `mcp__cli-agent-runner__agent_models`。重开客户端会话后即可使用新名称。
+When upgrading from `ai-crew` 0.6.x, rename the existing server registration in Claude Code and Codex to `cli-agent-runner`. Reuse your launch command, checkout path, and environment variables. Update any project permissions that refer to the full tool names. In Claude Code, these are `mcp__cli-agent-runner__agent` and `mcp__cli-agent-runner__agent_models`. Open a new client session to load the renamed server.
 
-沿用同一个 `AI_CREW_DATA_DIR`（默认 `~/.claude/ai-crew`）时，可用原任务号继续查询任务，也可用原 CLI、会话号和有效工作目录续聊。
+When you reuse the same `AI_CREW_DATA_DIR` (default `~/.claude/ai-crew`), existing job IDs still work. You can resume a previous session with the original CLI, session ID, and effective working directory.
 
-Claude 桌面端可安装 `dist/cli-agent-runner-0.7.1.mcpb`。已安装 `ai-crew` 扩展时，先停用旧扩展，再安装新版。扩展使用 uv 管理 Python 依赖，入口和依赖声明包含在包内。
+For Claude Desktop, install [`cli-agent-runner-0.7.1.mcpb`](dist/cli-agent-runner-0.7.1.mcpb). If you have the `ai-crew` extension installed, disable it before installing the new one. The bundle includes the entry point and the Python dependencies that uv installs.
 
-用 `bash build-mcpb.sh` 重新打包。用 `.venv/bin/python -m unittest discover -s tests -v` 运行离线测试。
+Run `bash build-mcpb.sh` to rebuild the package and `.venv/bin/python -m unittest discover -s tests -v` to run the offline tests.
 
-## 派发与取回任务
+## Running and retrieving jobs
 
-`agent` 新任务需要 `cli`、完整 `prompt` 和绝对 `cwd`。`cli` 可用 `codex`、`copilot`、`antigravity`、`doubao`、`claude`、`codebuddy`。用 `model` 和 `effort` 指定模型和推理强度，省略时由 CLI 自己决定。Codex 未指定模型时先读本机配置的顶层 `model`。
+A new `agent` job requires `cli`, a complete `prompt`, and an absolute `cwd`. Valid `cli` values are `codex`, `copilot`, `antigravity`, `doubao`, `claude`, and `codebuddy`. Set `model` and `effort` to select a model and reasoning effort. The CLI can choose its defaults when these are omitted. When no model is specified, Codex first checks the top-level `model` setting in its local configuration.
 
 ```json
-{"cli":"codex","mode":"read","cwd":"/absolute/project","prompt":"阅读 README，整理本地验证步骤，并指出尚无验证证据的地方。","wait_sec":0}
+{"cli":"codex","mode":"read","cwd":"/absolute/project","prompt":"Read the README, summarize the local verification steps, and identify what still lacks verification.","wait_sec":0}
 ```
 
-响应给出任务号。`wait_sec` 默认 30 秒，取值 0–1500，等待窗口与任务时限独立。等待窗口结束时，已派任务继续运行。凭任务号查询、继续等待或取消：
+The response provides a job ID. `wait_sec` defaults to 30 seconds and accepts values from 0 to 1500. The job continues running after this wait ends. The job runtime limit is configured separately. Use the job ID to check progress, wait again, or cancel.
 
 ```json
 {"job":"ag-YYYYMMDD-HHMMSS-xxxxxx","wait_sec":30}
@@ -42,42 +44,42 @@ Claude 桌面端可安装 `dist/cli-agent-runner-0.7.1.mcpb`。已安装 `ai-cre
 {"job":"ag-YYYYMMDD-HHMMSS-xxxxxx","cancel":true}
 ```
 
-CLI 返回真实会话号时，可用相同 `cli`、返回的有效 `cwd`、`session` 和新任务书续聊。省略 `mode` 会沿用已登记的权限。切换档位要发新任务。读代码和评审使用 `mode=read` 并在任务书指定审查范围。
+If the CLI returns a session ID, use the same `cli`, the effective `cwd` from the response, that ID as `session`, and a new prompt to resume. Omit `mode` to reuse the saved permission mode. Start a new job to change permission modes. Use `mode=read` and describe the scope in the prompt for source inspection and code review.
 
 ```json
-{"cli":"codex","cwd":"/absolute/effective-directory","session":"上次任务的会话号","prompt":"继续核对上次提到的缺失证据。"}
+{"cli":"codex","cwd":"/absolute/effective-directory","session":"previous-session-id","prompt":"Continue investigating the verification gaps you identified."}
 ```
 
-结果包括 CLI、档位、任务号、状态，以及能够取得的会话、模型、推理强度、用量和改动。答复超过 80 行时显示前 40 行和全文文件位置。推理强度的回显是调用请求；CLI 没有报告实际用了多少推理时，结果不推断它。
+The result includes the CLI, permission mode, job ID, and status. It also includes any available session ID, model, requested reasoning effort, usage, and file changes. For responses longer than 80 lines, the result shows the first 40 lines and the path to the full output.
 
-## 权限和工作树
+## Permissions and Git worktrees
 
-**新任务省略 `mode` 时使用 `full`。** 这个档位使用 CLI 的原生全权限方式，可能联网或写工作目录以外。调用方在任务书写清任务范围，并自行处理提交、推送和部署。CLI Agent Runner 不会替任务自动执行这些操作。
+**A new job defaults to `full` if you omit `mode`.** This mode uses the CLI's native full-access option and may let it access the network or write outside the working directory. Define the task scope in the prompt. Commits, pushes, and deployments are up to the caller.
 
 | CLI | `read` | `write` | `full` |
 | --- | --- | --- | --- |
-| Codex | `read-only` | `workspace-write`，允许工作目录和任务私有 `TMPDIR`，禁止写 `/tmp`，默认无网络 | `danger-full-access` |
-| Copilot | 原生只读工具清单 | 原生沙箱、路径和临时目录限制 | `--allow-all` |
-| Antigravity | `plan`，特定工具拒绝会在原任务剩余时限内尝试一次文本结果 | `accept-edits` 和原生沙箱。本机验证了参数，仓外写入实测受地区报错阻挡 | `--dangerously-skip-permissions` |
-| 豆包 | 原生 ACP 默认审批，允许只读，拒绝写入和命令执行 | 当前版本无法限制仓外写入，启动前拒绝 | 原生全权限参数 |
-| Claude Code | Safe Mode、原生只读工具清单、非交互权限提示关闭 | Safe Mode、`acceptEdits` 和原生命令沙箱。本机确认初始化开启沙箱，真实写入实测受周配额阻挡 | `--dangerously-skip-permissions` |
-| CodeBuddy | 禁用用户设置与 MCP，给原生只读文件工具 | 当前版本的编辑工具可以越界写，启动前拒绝 | `--permission-mode bypassPermissions` |
+| Codex | `read-only` | `workspace-write` allows writes in the working directory and the job's private `TMPDIR`. Writes to `/tmp` are blocked and network access is disabled by default. | `danger-full-access` |
+| Copilot | Native read-only tool list | Native sandbox with working and temporary directory restrictions | `--allow-all` |
+| Antigravity | `plan`. Certain tool denials can trigger one retry for a text-only result within the original time limit. | `accept-edits` and the native sandbox. Startup arguments have been checked. Restrictions on writes outside the repository still need end-to-end verification. | `--dangerously-skip-permissions` |
+| Doubao | Native ACP approvals allow reads and deny writes and command execution. | The current version cannot confine writes to the repository. Requests are rejected before launch. | Native full-access options |
+| Claude Code | Safe Mode, native read-only tool list, and non-interactive permission handling | Safe Mode, `acceptEdits`, and the native command sandbox. Sandbox initialization was confirmed. A previous write test was blocked by the quota limit. | `--dangerously-skip-permissions` |
+| CodeBuddy | Disables user settings and MCP servers and provides native read-only file tools. | The current editing tool can write outside the repository. Requests are rejected before launch. | `--permission-mode bypassPermissions` |
 
-各 CLI 仍受自己的组织和账号规则限制。Antigravity 的只读与写入档已核对启动参数，当前账号返回地区错误，尚无本机完整读写证据。
+Each CLI is subject to its account and organization policies.
 
-`write` 要求 Git 仓库。`full` 可以用在普通目录。两档在 Git 仓库里按工作树互斥，完成后报告从任务前后快照看到的改动；同一工作树里来自其他进程的改动也可能列出。普通目录及 Git 仓库之外的改动无法统计。
+`write` requires a Git repository. `full` also works in a regular directory. In Git repositories, these two modes are mutually exclusive per worktree. When the job finishes, the server reports the changes visible between the before and after snapshots. Changes made by another process in the same worktree may appear too. Change tracking is available only inside Git worktrees.
 
-传 `worktree=true` 会从当前 `HEAD` 新建 `cli-agent-runner/<任务号>` 分支和工作树，并保留工作树供核对。原检出未提交的内容不会进入新工作树。结果会给出路径和分支，续聊沿用该路径。
+Set `worktree=true` to create a branch named `cli-agent-runner/<job-id>` and a worktree from the current `HEAD`. The new worktree is kept for inspection and contains the committed state at `HEAD`. The result includes its path and branch. Use the same worktree path when resuming.
 
 ```json
-{"cli":"copilot","cwd":"/absolute/project","mode":"write","worktree":true,"prompt":"按任务书修复文本校验逻辑并运行测试。"}
+{"cli":"copilot","cwd":"/absolute/project","mode":"write","worktree":true,"prompt":"Fix the text validation logic described in the task and run the tests."}
 ```
 
-## 模型目录
+## Model catalog
 
-`agent_models` 列出模型 ID、显示名、CLI 公布的可用推理强度、默认值和查询状态。不同 CLI 可报告账号目录、会话目录或候选项。资料只够判断全局档位时，目录标记为全局。部分 CLI 会自行校验目录外模型或组织权限。Antigravity 已公布同族档位变体时，基础模型加 `effort` 只选择实际存在的变体。缺少该档时先刷新目录，再报告可选档。
+`agent_models` lists model IDs, display names, published reasoning efforts, defaults, and lookup status. Depending on the CLI, it can report models available to an account, models exposed in a session, or candidates for selection. If only CLI-wide reasoning efforts are known, the catalog marks them as global. The CLI may also check models outside the catalog or enforce organization permissions. For Antigravity families that publish separate model IDs by effort level, pass the base model and `effort` to select a matching variant. If the requested variant is missing, the server refreshes the catalog before reporting available levels.
 
-每次 MCP 服务启动，即使缓存仍有效，也在后台向各 CLI 刷新目录。持续运行时以本次启动为起点，每满 24 小时再刷新。CLI 版本变化或派发遇到未知模型时会额外尝试查询。手动刷新可以针对指定 CLI 或全部，不会重置定时周期：
+The server refreshes each CLI's catalog in the background every time it starts, even if the cache is still valid. While it is running, it refreshes every 24 hours from startup. CLI version changes and unknown models can trigger additional lookups. To refresh a single CLI or all CLIs, use one of the following requests. These manual refreshes leave the schedule anchored to startup.
 
 ```json
 {"cli":"codebuddy","refresh":true}
@@ -87,14 +89,16 @@ CLI 返回真实会话号时，可用相同 `cli`、返回的有效 `cwd`、`ses
 {"refresh":true}
 ```
 
-省略 `refresh` 时读取缓存；查询失败时保留上次成功目录，并附最近刷新状态和原因。所有模型和推理强度数据来自本机 CLI，更新清单无需升级 CLI Agent Runner。
+Omitting `refresh` reads the cache. If a refresh fails, the server keeps the last successful catalog and reports the latest status and reason. Models and reasoning efforts come from the local CLIs. The catalog can be refreshed independently of CLI Agent Runner updates.
 
-## 本地数据与配置
+## Local data and configuration
 
-| 环境变量 | 用途 |
+| Environment variable | Purpose |
 | --- | --- |
-| `AI_CREW_DATA_DIR` | 任务、日志、会话登记和目录缓存的本机位置，默认 `~/.claude/ai-crew` |
-| `AI_CREW_TIMEOUT` | 每个任务的最长执行秒数，默认 3600 |
-| `CODEX_BIN`、`COPILOT_BIN`、`AGY_BIN`、`DOUBAO_BIN`、`CLAUDE_BIN`、`CODEBUDDY_BIN` | 按需覆盖 PATH 中的可执行文件 |
+| `AI_CREW_DATA_DIR` | Local path for jobs, logs, registered sessions, and the catalog cache. Defaults to `~/.claude/ai-crew`. |
+| `AI_CREW_TIMEOUT` | Maximum runtime for a job, in seconds. Defaults to 3600. |
+| `CODEX_BIN`, `COPILOT_BIN`, `AGY_BIN`, `DOUBAO_BIN`, `CLAUDE_BIN`, `CODEBUDDY_BIN` | Overrides the executable found on `PATH` for the corresponding CLI. |
 
-Claude Code 与 Codex 的 MCP 服务各自运行。两边使用同一数据目录时，共享任务记录、会话登记和模型目录缓存。
+The two `AI_CREW_*` variable names and the default directory are retained so existing installations can keep using their data. Use an absolute path when setting `AI_CREW_DATA_DIR`.
+
+Claude Code and Codex each run their own MCP server process. If both use the same data directory, they share job records, registered sessions, and the model catalog cache.
