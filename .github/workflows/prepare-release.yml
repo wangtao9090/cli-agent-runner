@@ -1,0 +1,134 @@
+name: Prepare GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    outputs:
+      archive: ${{ steps.package.outputs.archive }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a stable release tag in the form vX.Y.Z."
+            exit 1
+          fi
+          git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Run offline tests and demo
+        run: |
+          set -euo pipefail
+          python -m pip install -r requirements.txt
+          python -m unittest discover -s tests -q
+          python examples/offline_demo.py
+      - name: Verify the committed MCPB and generate its checksum
+        id: package
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          archive="cli-agent-runner-${TAG#v}.mcpb"
+          mkdir -p "$RUNNER_TEMP/release"
+          cp "dist/$archive" "$RUNNER_TEMP/release/$archive"
+          bash build-mcpb.sh
+          python - "$RUNNER_TEMP/release/$archive" "dist/$archive" "${TAG#v}" <<'PY'
+          import json
+          import sys
+          from zipfile import ZipFile
+
+          committed, rebuilt, version = sys.argv[1:]
+          with ZipFile(committed) as original, ZipFile(rebuilt) as current:
+              manifest = json.loads(original.read("manifest.json"))
+              if manifest["version"] != version:
+                  raise SystemExit("The MCPB manifest does not match the release tag.")
+              if original.testzip() is not None:
+                  raise SystemExit("The committed MCPB archive is corrupt.")
+              # ZIP 时间戳随构建变化，逐个比较同名文件的内容。
+              if sorted(original.namelist()) != sorted(current.namelist()) or any(
+                  original.read(name) != current.read(name) for name in original.namelist()
+              ):
+                  raise SystemExit("The committed MCPB contents differ from the rebuild.")
+          PY
+          cd "$RUNNER_TEMP/release"
+          shasum -a 256 "$archive" > SHA256SUMS
+          printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+
+  draft:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Create or verify the version's draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          ARCHIVE: ${{ needs.verify.outputs.archive }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum --check SHA256SUMS
+
+          releases=$(gh api "repos/$GH_REPO/releases" --paginate --slurp)
+          existing=$(jq -c --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)][0] // empty' <<< "$releases")
+          if [[ -n "$existing" ]]; then
+            # 重跑时只补草稿里缺失的资产，已上传的文件必须原字节相同。
+            downloaded=$(mktemp -d)
+            for asset in "$ARCHIVE" SHA256SUMS; do
+              if jq -e --arg asset "$asset" 'any(.assets[]; .name == $asset)' <<< "$existing" >/dev/null; then
+                gh release download "$TAG" --pattern "$asset" --dir "$downloaded"
+                cmp "$asset" "$downloaded/$asset"
+              elif jq -e '.draft' <<< "$existing" >/dev/null; then
+                gh release upload "$TAG" "$asset"
+              else
+                echo "::error::Published release is missing $asset."
+                exit 1
+              fi
+            done
+            exit 0
+          fi
+
+          cat > "$RUNNER_TEMP/release-notes.md" <<NOTES
+          ## Install / 安装
+
+          - **Claude Desktop:** Install \`$ARCHIVE\` using the MCPB extension installer. The extension uses \`uv\` to start.
+          - **Claude Code and Codex:** Follow the [source installation guide](https://github.com/$GH_REPO/blob/$TAG/README.md).
+          - **简体中文：** [查看安装和离线演示说明](https://github.com/$GH_REPO/blob/$TAG/README.zh-CN.md)。
+
+          Compare the bundle's SHA-256 with \`SHA256SUMS\` before installing. 安装前可用 \`SHA256SUMS\` 核对文件。
+          NOTES
+          gh release create "$TAG" "$ARCHIVE" SHA256SUMS \
+            --verify-tag --draft --title "CLI Agent Runner $TAG" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" --generate-notes

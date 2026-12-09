@@ -1,0 +1,145 @@
+name: Publish to MCP Registry
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag (vX.Y.Z)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: mcp-registry-${{ inputs.tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'wangtao9090/cli-agent-runner' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      MCP_PUBLISHER_VERSION: v1.8.23
+      REGISTRY_NAME: io.github.wangtao9090/cli-agent-runner
+
+    steps:
+      - name: Verify release and prepare registry metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Expected a stable vX.Y.Z tag.' >&2
+            exit 1
+          fi
+
+          version="${RELEASE_TAG#v}"
+          bundle="cli-agent-runner-$version.mcpb"
+          asset_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$bundle"
+
+          mkdir -p "$RUNNER_TEMP/mcp-registry"
+          cd "$RUNNER_TEMP/mcp-registry"
+
+          gh api "repos/$GITHUB_REPOSITORY" | jq -e '.private == false' > /dev/null
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" |
+            jq -e --arg tag "$RELEASE_TAG" --arg url "$asset_url" '
+              .tag_name == $tag and .draft == false and .prerelease == false and
+              any(.assets[]; .browser_download_url == $url and .state == "uploaded")
+            ' > /dev/null
+
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$bundle" --pattern SHA256SUMS
+          gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/dist/$bundle" -f ref="$RELEASE_TAG" > tagged.mcpb
+          cmp "$bundle" tagged.mcpb
+          bundle_sha="$(sha256sum "$bundle" | cut -d ' ' -f 1)"
+          grep -Fxq "$bundle_sha  $bundle" SHA256SUMS
+          unzip -p "$bundle" manifest.json |
+            jq -e --arg version "$version" '.name == "cli-agent-runner" and .version == $version' > /dev/null
+
+          jq -n --arg name "$REGISTRY_NAME" --arg version "$version" \
+            --arg repo "https://github.com/$GITHUB_REPOSITORY" --arg url "$asset_url" --arg sha "$bundle_sha" '
+            {
+              "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+              name: $name,
+              title: "CLI Agent Runner",
+              description: "Delegate background tasks to local AI agent CLIs and resume their sessions.",
+              repository: {url: $repo, source: "github"},
+              version: $version,
+              packages: [{
+                registryType: "mcpb",
+                identifier: $url,
+                fileSha256: $sha,
+                transport: {type: "stdio"}
+              }]
+            }' > server.json
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Verify publisher, publish, and check live record
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/mcp-registry"
+          registry_url="https://registry.modelcontextprotocol.io/v0.1/servers/${REGISTRY_NAME/\//%2F}/versions/${RELEASE_TAG#v}"
+
+          get_record_status() {
+            curl --silent --show-error --max-time 15 -H 'Cache-Control: no-cache' \
+              --output registry.json --write-out '%{http_code}' "$registry_url"
+          }
+
+          verify_record() {
+            jq -e --slurpfile expected server.json '
+              .server as $actual | $expected[0] as $wanted |
+              $actual.name == $wanted.name and $actual.version == $wanted.version and
+              $actual.title == $wanted.title and $actual.description == $wanted.description and
+              ($actual.repository | {url, source}) == $wanted.repository and
+              ($actual.packages | length) == 1 and
+              ($actual.packages[0] | {registryType, identifier, fileSha256, transport}) == $wanted.packages[0] and
+              ._meta["io.modelcontextprotocol.registry/official"].status == "active"
+            ' registry.json > /dev/null
+          }
+
+          status="$(get_record_status)"
+          case "$status" in
+            200)
+              verify_record || { echo 'The existing Registry version conflicts with this release.' >&2; exit 1; }
+              echo "Registry version is already current: $registry_url"
+              exit 0
+              ;;
+            404) ;;
+            *) echo "Registry preflight returned HTTP $status." >&2; exit 1 ;;
+          esac
+
+          archive=mcp-publisher_linux_amd64.tar.gz
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION"
+          curl --fail --location --silent --show-error --retry 3 --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --retry 3 \
+            --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$archive"
+          tar -xzf "$archive" mcp-publisher
+
+          ./mcp-publisher validate
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
+
+          for attempt in {1..12}; do
+            status="$(get_record_status)"
+            if [[ "$status" == 200 ]]; then
+              verify_record || { echo 'The live Registry record conflicts with this release.' >&2; exit 1; }
+              echo "Verified live Registry record: $registry_url"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Could not confirm the live Registry record (HTTP $status)." >&2
+          exit 1
