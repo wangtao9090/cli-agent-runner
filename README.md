@@ -26,9 +26,11 @@ For Claude Desktop, install [`cli-agent-runner-0.8.1.mcpb`](dist/cli-agent-runne
 
 Run `bash build-mcpb.sh build/mcpb-check` to rebuild into a separate folder and `.venv/bin/python -m unittest discover -s tests -v` to run the offline tests.
 
-## Build the directory plugins
+## Read-only plugins for Claude Code and Codex
 
-Claude Code and Codex can use the directory edition. It uses read-only task permissions and separate state. Both plugin packages use the same Python dependency lock.
+Install either plugin from the [GitHub marketplace](https://github.com/wangtao9090/cli-agent-runner/tree/plugin-distribution). The plugins use read-only task permissions, separate state, and the same Python dependency lock.
+
+To build the plugins for local development, run the following commands.
 
 ```bash
 python3.11 build-directory-plugins.py

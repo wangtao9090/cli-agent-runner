@@ -12,10 +12,42 @@ from stage_mcp_server import ROOT, stage_server
 
 PACKAGING = ROOT / "packaging"
 PLUGIN_NAME = "cli-agent-runner"
+MARKETPLACE_NAME = "cli-agent-runner-local"
+REPOSITORY = "wangtao9090/cli-agent-runner"
 
 
 def write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def write_install_guide(package: Path, version: str) -> None:
+    tag = f"plugins-v{version}"
+    (package / "README.md").write_text(f"""# CLI Agent Runner plugins
+
+Version `{version}` · [中文安装说明](claude/README.zh-CN.md) · [Source](https://github.com/{REPOSITORY})
+
+These plugins run on macOS and require `uv` and Python 3.11 or later.
+They dispatch read-only tasks to the local CLIs you enable.
+Follow the setup guide after installation to select a CLI.
+
+## Claude Code
+
+```sh
+claude plugin marketplace add '{REPOSITORY}#{tag}'
+claude plugin install {PLUGIN_NAME}@{MARKETPLACE_NAME}
+```
+
+[Setup and examples](claude/README.md) · [Privacy](claude/PRIVACY.md)
+
+## Codex
+
+```sh
+codex plugin marketplace add {REPOSITORY} --ref {tag}
+codex plugin add {PLUGIN_NAME}@{MARKETPLACE_NAME}
+```
+
+[Setup and examples](codex/README.md) · [Privacy](codex/PRIVACY.md)
+""", encoding="utf-8")
 
 
 def build(destination: Path) -> None:
@@ -31,7 +63,7 @@ def build(destination: Path) -> None:
         ):
             target = package / client
             stage_server(target)
-            for name in ("README.md", "README.zh-CN.md"):
+            for name in ("README.md", "README.zh-CN.md", "PRIVACY.md"):
                 shutil.copy2(PACKAGING / name, target / name)
             shutil.copy2(PACKAGING / client / mcp_path, target / mcp_path)
             template = PACKAGING / client / manifest_path
@@ -40,10 +72,20 @@ def build(destination: Path) -> None:
             manifest.parent.mkdir(parents=True, exist_ok=True)
             write_json(manifest, {**metadata, "version": version})
 
+        shutil.copy2(PACKAGING / "claude" / "icon.png", package / "claude" / "icon.png")
+        claude_catalog = package / ".claude-plugin"
+        claude_catalog.mkdir()
+        write_json(claude_catalog / "marketplace.json", {
+            "name": MARKETPLACE_NAME,
+            "description": "CLI Agent Runner's read-only Claude Code plugin.",
+            "owner": {"name": "wangtao9090", "url": "https://github.com/wangtao9090"},
+            "plugins": [{"name": PLUGIN_NAME, "source": "./claude", "version": version}],
+        })
+
         catalog = package / ".agents" / "plugins"
         catalog.mkdir(parents=True)
         write_json(catalog / "marketplace.json", {
-            "name": "cli-agent-runner-local",
+            "name": MARKETPLACE_NAME,
             "interface": {"displayName": "CLI Agent Runner"},
             "plugins": [{
                 "name": PLUGIN_NAME,
@@ -52,6 +94,7 @@ def build(destination: Path) -> None:
                 "category": "Productivity",
             }],
         })
+        write_install_guide(package, version)
         package.rename(destination)
 
 

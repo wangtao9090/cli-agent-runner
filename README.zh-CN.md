@@ -26,9 +26,11 @@ Claude 桌面端可安装 [`cli-agent-runner-0.8.1.mcpb`](dist/cli-agent-runner-
 
 用 `bash build-mcpb.sh build/mcpb-check` 打包到单独目录。用 `.venv/bin/python -m unittest discover -s tests -v` 运行离线测试。
 
-## 构建目录版插件
+## Claude Code 和 Codex 只读插件
 
-Claude Code 和 Codex 均可使用目录版插件。目录版任务为只读，运行数据与普通版隔离。两个插件包使用同一份 Python 依赖锁。
+可以从 GitHub 安装两款插件。插件任务使用只读权限，运行数据单独存放，两套包共用同一份 Python 依赖锁。 [GitHub 安装说明](https://github.com/wangtao9090/cli-agent-runner/tree/plugin-distribution)
+
+本地开发时可以运行以下命令构建插件。
 
 ```bash
 python3.11 build-directory-plugins.py
@@ -36,7 +38,7 @@ claude plugin validate --profile directory build/directory-plugins/claude
 claude --plugin-dir build/directory-plugins/claude
 ```
 
-在 Codex 中添加刚构建的本地市场，再安装插件：
+在 Codex 中添加刚构建的本地市场，再安装插件。
 
 ```bash
 codex plugin marketplace add ./build/directory-plugins

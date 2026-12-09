@@ -30,6 +30,8 @@ class DirectoryPackageTests(unittest.TestCase):
                     plugin = output / client
                     for name in ("uv.lock", "pyproject.toml", "server.py", "LICENSE"):
                         self.assertEqual((ROOT / name).read_bytes(), (plugin / name).read_bytes())
+                    for name in ("README.md", "README.zh-CN.md", "PRIVACY.md"):
+                        self.assertEqual((ROOT / "packaging" / name).read_bytes(), (plugin / name).read_bytes())
                     manifest = json.loads((plugin / manifest_file).read_bytes())
                     self.assertEqual(manifest["version"], VERSION)
                     config = json.loads((plugin / mcp_file).read_bytes())["mcpServers"][NAME]
@@ -38,6 +40,15 @@ class DirectoryPackageTests(unittest.TestCase):
                     self.assertEqual(config["args"][-1], "--directory-mode")
             catalog = json.loads((output / ".agents/plugins/marketplace.json").read_bytes())
             self.assertEqual(catalog["plugins"][0]["source"]["path"], "./codex")
+            claude_catalog = json.loads((output / ".claude-plugin/marketplace.json").read_bytes())
+            self.assertEqual(claude_catalog["name"], catalog["name"])
+            self.assertEqual(claude_catalog["plugins"], [
+                {"name": NAME, "source": "./claude", "version": VERSION},
+            ])
+            claude_manifest = json.loads((output / "claude/.claude-plugin/plugin.json").read_bytes())
+            icon = output / "claude" / claude_manifest["icon"]
+            self.assertEqual(icon.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertIn(f"plugins-v{VERSION}", (output / "README.md").read_text(encoding="utf-8"))
 
     def test_mcpb_contains_the_lock_and_keeps_its_ordinary_entry_point(self):
         with tempfile.TemporaryDirectory(prefix="runner MCPB ") as temp:

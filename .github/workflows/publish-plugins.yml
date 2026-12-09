@@ -1,0 +1,72 @@
+name: Publish Directory Plugins
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-distribution
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'wangtao9090/cli-agent-runner' && github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.10.9'
+          require-checksums: true
+      - name: Verify the shared lock and run tests
+        run: |
+          set -euo pipefail
+          uv lock --check
+          uv export --format requirements-txt --locked --no-dev --no-emit-project \
+            --no-hashes --no-header --no-annotate > "$RUNNER_TEMP/requirements.txt"
+          diff -u requirements.txt "$RUNNER_TEMP/requirements.txt"
+          uv run --locked --python 3.11 python -m unittest discover -s tests -q
+      - name: Build the directory plugins
+        id: package
+        run: |
+          set -euo pipefail
+          python build-directory-plugins.py "$RUNNER_TEMP/directory-plugins"
+          version=$(python -c 'import tomllib; from pathlib import Path; print(tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"])')
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/directory-plugins.tar.gz" -C "$RUNNER_TEMP/directory-plugins" .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: directory-plugins
+          path: ${{ runner.temp }}/directory-plugins.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: directory-plugins
+          path: ${{ runner.temp }}
+      - name: Publish the directory plugins
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/directory-plugins"
+          tar -xzf "$RUNNER_TEMP/directory-plugins.tar.gz" -C "$RUNNER_TEMP/directory-plugins"
+          bash .github/publish-plugins.sh "$RUNNER_TEMP/directory-plugins" "$VERSION"

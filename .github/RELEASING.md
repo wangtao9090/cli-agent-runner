@@ -6,3 +6,17 @@
 4. **Publish to MCP Registry** checks the public assets against the tag and publishes the release over GitHub OIDC. Verify the Registry version and its SHA-256 in the run log. For a retry, rerun the job or dispatch it with the already-published tag. An existing version succeeds only if its published metadata, package URL, and checksum match.
 
 Keep published tags and their assets fixed. To update the package, build and publish a new version.
+
+## Publish the Claude Code and Codex plugins
+
+From a clean checkout of `main`, build and validate the directory packages in a fresh output directory.
+
+```sh
+python3.11 build-directory-plugins.py build/directory-review
+claude plugin validate --strict build/directory-review
+claude plugin validate --profile directory --strict build/directory-review/claude
+```
+
+Once the source is on GitHub, dispatch **Publish Directory Plugins** with `gh workflow run publish-plugins.yml --ref main`. It tests and builds both packages from the shared lock, then publishes the `plugin-distribution` branch and the `plugins-vX.Y.Z` tag together. Rerunning the same version with identical package contents succeeds without moving the tag. Change the project version before publishing different contents.
+
+Verify the new tag by following both install commands in the [published installation guide](https://github.com/wangtao9090/cli-agent-runner/tree/plugin-distribution). The plugin workflow does not run the GitHub Release or MCP Registry workflows.
