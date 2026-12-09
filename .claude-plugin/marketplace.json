@@ -1,0 +1,15 @@
+{
+  "name": "cli-agent-runner-local",
+  "description": "CLI Agent Runner's read-only Claude Code plugin.",
+  "owner": {
+    "name": "wangtao9090",
+    "url": "https://github.com/wangtao9090"
+  },
+  "plugins": [
+    {
+      "name": "cli-agent-runner",
+      "source": "./claude",
+      "version": "0.8.1"
+    }
+  ]
+}

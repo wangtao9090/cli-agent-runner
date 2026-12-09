@@ -1,0 +1,20 @@
+{
+  "name": "cli-agent-runner-local",
+  "interface": {
+    "displayName": "CLI Agent Runner"
+  },
+  "plugins": [
+    {
+      "name": "cli-agent-runner",
+      "source": {
+        "source": "local",
+        "path": "./codex"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

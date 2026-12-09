@@ -1,0 +1,374 @@
+"""从原生 CLI 查询公开模型字段。控制通道仅用于握手与读取配置。"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import selectors
+import signal
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import TypedDict, NotRequired
+
+from agent_adapters import CLI_NAMES
+from agent_adapters.common import effort_name, model_name
+from agent_types import AdapterError
+from cli_env import directory_policy, find_bin, native_environment, normalized_path, provider_env_keys
+
+CLIS = CLI_NAMES
+COMMON_ENV = ('HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM',
+              'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+              'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy')
+
+
+class Model(TypedDict):
+    id: str
+    display_name: str
+    efforts: list[str] | None
+    default_effort: str | None
+    resolved_model: NotRequired[str]
+
+
+class CatalogSnapshot(TypedDict):
+    models: list[Model]
+    efforts: list[str] | None
+    default_model: str | None
+    default_effort: str | None
+    coverage: str
+    source: str
+
+
+class ProbeError(ValueError):
+    """可直接对外展示的固定失败摘要，不含终端原文或账户字段。"""
+
+
+class UnsupportedCommand(ProbeError):
+    pass
+
+
+def _value(value, validator):
+    if value is None:
+        return None
+    try:
+        return validator(value)
+    except AdapterError:
+        return None
+
+
+def levels(values, key=None):
+    if not isinstance(values, list):
+        return None
+    out = []
+    for value in values:
+        item = _value(value.get(key) if key and isinstance(value, dict) else value, effort_name)
+        if item is None:
+            raise ProbeError('目录中的推理强度格式无效')
+        if item not in out:
+            out.append(item)
+    return out
+
+
+def model(mid, name=None, efforts=None, default=None):
+    if not _value(mid, model_name):
+        raise ProbeError('目录中的模型标识格式无效')
+    label = name if isinstance(name, str) and name.strip() else mid
+    return Model(id=mid, display_name=' '.join(label.split())[:200], efforts=efforts, default_effort=_value(default, effort_name))
+
+
+def snapshot(models, coverage, source, efforts=None, default=None):
+    if not models:
+        raise ProbeError('CLI 未返回可识别的模型清单')
+    default_effort = next((m['default_effort'] for m in models if m['id'] == default), None)
+    return CatalogSnapshot(models=models, coverage=coverage, source=source, efforts=efforts,
+                           default_model=_value(default, model_name), default_effort=default_effort)
+
+
+def parse_codex(data, source='codex debug models'):
+    rows = data.get('models', [])
+    models = [model(row['slug'], row.get('display_name'), levels(row.get('supported_reasoning_levels'), 'effort'),
+                    row.get('default_reasoning_level')) for row in rows]
+    return snapshot(models, 'account', source)
+
+
+def parse_doubao(data):
+    if data.get('is_error'):
+        raise ProbeError('豆包未能读取账号模型目录')
+    rows = data.get('result', data).get('models', [])
+    models = [model(row['id'], row.get('name'), levels(row.get('efforts')), row.get('default_effort')) for row in rows]
+    default = next((row['id'] for row in rows if row.get('is_default') is True), None)
+    return snapshot(models, 'account', 'doubao model list --json', default=default)
+
+
+def parse_claude(data, *, candidate=False, efforts=None):
+    models = []
+    default = None
+    for row in data.get('models', []):
+        item = model(row['value'], row.get('displayName'), None if candidate else levels(row.get('supportedEffortLevels', [])))
+        resolved = _value(row.get('resolvedModel'), model_name)
+        if resolved:
+            item['resolved_model'] = resolved
+            if item['id'] == 'default':
+                default = resolved
+        models.append(item)
+    cli = 'codebuddy' if candidate else 'claude'
+    return snapshot(models, 'candidates' if candidate else 'account', f'{cli} stream-json initialize', efforts, default)
+
+
+def help_levels(help_text, flag):
+    lines = help_text.splitlines()
+    for i, line in enumerate(lines):
+        if not re.match(r'^\s*(?:-\w,\s*)?' + re.escape(flag) + r'(?:\s|$)', line):
+            continue
+        block = [line]
+        for following in lines[i + 1:]:
+            if not following.strip() or following.lstrip().startswith('-'):
+                break
+            block.append(following)
+        chunks = re.findall(r'\[possible values:\s*([^\]]+)\]|\(([^()]+)\)', ' '.join(block), re.I)
+        for a, b in chunks:
+            words = [x.strip(' \t\"\'') for x in re.split(r'[,|]', a or b)]
+            if all(_value(x, effort_name) for x in words):
+                return list(dict.fromkeys(words))
+    raise ProbeError(f'CLI 帮助中缺少 {flag} 的可选值')
+
+
+def parse_copilot(config, help_text):
+    inside = False
+    models = []
+    for line in config.splitlines():
+        heading = re.match(r'^\s*`([^`]+)`:', line)
+        if heading:
+            if inside:
+                break
+            inside = heading[1] == 'model'
+        elif inside:
+            match = re.fullmatch(r'\s*-\s+"([^"\s]+)"\s*', line)
+            if match:
+                models.append(model(match[1]))
+    return snapshot(models, 'candidates', 'copilot help config + copilot --help', help_levels(help_text, '--reasoning-effort'))
+
+
+def parse_agy(output, help_text):
+    options = help_levels(help_text, '--effort')
+    models = []
+    for line in output.splitlines():
+        if '\t' in line:
+            mid, name = line.split('\t', 1)
+            mid = mid.strip()
+            variant = next((e for e in options if mid.endswith('-' + e)), None)
+            models.append(model(mid, name, [variant] if variant else None))
+    return snapshot(models, 'account', 'agy models + agy --help', options)
+
+
+def parse_acp(data, options):
+    config = next((row for row in data.get('configOptions', []) if row.get('id') == 'model'), {})
+    models = []
+    for row in config.get('options', []):
+        raw = row.get('_meta', {}).get('effortOptions')
+        efforts = levels(raw, 'value')
+        if efforts is not None:
+            efforts = [value for value in efforts if value in options]
+        models.append(model(row['value'], row.get('name'), efforts))
+    return snapshot(models, 'session', 'codebuddy --acp initialize + session/new + codebuddy --help', options, config.get('currentValue'))
+
+
+def _error(output, code):
+    detail = output.lower()
+    if re.search(r'unknown (?:sub)?command|unrecognized subcommand|unexpected argument|no such command', detail):
+        return UnsupportedCommand('当前 CLI 版本不支持目录命令')
+    if re.search(r'unauthorized|forbidden|oauth|sign[ -]?in|log[ -]?in|authentication|未登录', detail):
+        return ProbeError('CLI 登录或账户授权失败')
+    if re.search(r'offline|network|connection|timeout|网络|离线', detail):
+        return ProbeError('CLI 网络查询失败')
+    return ProbeError(f'目录命令失败（退出码 {code}）')
+
+
+class _Commands:
+    def __init__(self, cli, cwd, timeout, stop):
+        name = 'agy' if cli == 'antigravity' else cli
+        self.exe = find_bin(name, name.upper() + '_BIN')
+        self.cwd = cwd
+        self.end = time.monotonic() + timeout
+        self.stop = stop
+        self.env = native_environment(COMMON_ENV, provider_env_keys(cli))
+        self.env.update(PATH=normalized_path(), TMPDIR=cwd, NO_COLOR='1', DISABLE_AUTOUPDATER='1')
+        if cli == 'codebuddy':
+            self.env['CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS'] = '1'
+
+    def remaining(self):
+        if self.stop is not None and self.stop.is_set():
+            raise ProbeError('服务关闭，目录查询已取消')
+        remaining = self.end - time.monotonic()
+        if remaining <= 0:
+            raise ProbeError('CLI 目录查询超时')
+        return min(0.25, remaining)
+
+    @contextlib.contextmanager
+    def process(self, args, capture_stderr=False):
+        self.remaining()
+        if not self.exe:
+            raise UnsupportedCommand('找不到 CLI 可执行文件')
+        proc = subprocess.Popen([self.exe, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE if capture_stderr else subprocess.DEVNULL,
+                                cwd=self.cwd, env=self.env, start_new_session=True, bufsize=0)
+        try:
+            yield proc
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            proc.stdin.close()
+            proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
+
+    def run(self, *args):
+        with self.process(args, capture_stderr=True) as proc:
+            while True:
+                try:
+                    stdout, stderr = proc.communicate(timeout=self.remaining())
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+            if proc.returncode:
+                raise _error((stderr + stdout).decode(errors='replace'), proc.returncode)
+            return (stdout or stderr).decode(errors='replace')
+
+    def exchange(self, args, messages, extract):
+        # 每一条请求都等到相应 ID 的成功应答再继续。stdio 可能一直保持打开。
+        with self.process(args) as proc, selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            pending = bytearray()
+            for msg in messages:
+                proc.stdin.write(json.dumps(msg).encode() + b'\n')
+                proc.stdin.flush()
+                while True:
+                    self.remaining()
+                    pos = pending.find(b'\n')
+                    if pos < 0:
+                        if not selector.select(self.remaining()):
+                            continue
+                        chunk = os.read(proc.stdout.fileno(), 65536)
+                        if not chunk:
+                            raise ProbeError('CLI 控制通道关闭，未收到预期的目录应答')
+                        pending.extend(chunk)
+                        if len(pending) > 16 * 1024 * 1024:
+                            raise ProbeError('CLI 控制应答超过大小限制')
+                        continue
+                    line = bytes(pending[:pos])
+                    del pending[:pos + 1]
+                    try:
+                        event = json.loads(line)
+                    except (UnicodeError, ValueError):
+                        continue
+                    if isinstance(event, dict):
+                        result = extract(event, msg)
+                        if result is not None:
+                            break
+            return result
+
+
+_BUDDY_ARGS = ['--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+               '--tools', '', '--permission-mode', 'dontAsk', '--no-session-persistence']
+
+
+def _stream(cmd, cli):
+    args = ['--safe-mode', '--no-session-persistence', '--tools', ''] if cli == 'claude' else _BUDDY_ARGS
+    if cli == 'claude' and directory_policy() is not None:
+        args += ['--restricted', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+                 '--permission-mode', 'plan', '--permission-prompts', 'none']
+    args = [*args, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose']
+    message = {'type': 'control_request', 'request_id': 'catalog', 'request': {'subtype': 'initialize'}}
+    def response(event, msg):
+        reply = event.get('response')
+        if event.get('type') != 'control_response' or not isinstance(reply, dict) or reply.get('request_id') != msg['request_id']:
+            return None
+        if reply.get('subtype') != 'success':
+            raise ProbeError('CLI 拒绝目录初始化请求')
+        return reply.get('response', {})
+    return cmd.exchange(args, [message], response)
+
+
+def _acp(cmd):
+    messages = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': 1, 'clientCapabilities': {}}},
+                {'jsonrpc': '2.0', 'id': 2, 'method': 'session/new', 'params': {'cwd': cmd.cwd, 'mcpServers': []}}]
+    def response(event, msg):
+        if event.get('id') != msg['id'] or 'method' in event:
+            return None
+        if 'error' in event or not isinstance(event.get('result'), dict):
+            raise ProbeError('CodeBuddy ACP 拒绝目录请求')
+        return event['result']
+    return cmd.exchange(['--acp', *_BUDDY_ARGS], messages, response)
+
+
+def _json_document(text):
+    # 有些 CLI 会往 stderr 写诊断，合流后只接受完整的 JSON 文档或单行结果。
+    try:
+        return json.loads(text)
+    except ValueError:
+        for line in reversed(text.splitlines()):
+            if line.startswith('{'):
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if 'models' in item or 'result' in item:
+                    return item
+        raise ProbeError('CLI 返回了无法识别的 JSON 目录') from None
+
+
+def cli_version(cli, *, timeout=6, stop=None):
+    with tempfile.TemporaryDirectory(prefix='cli-agent-runner-version-') as cwd:
+        cmd = _Commands(cli, cwd, timeout, stop)
+        try:
+            text = cmd.run('--version')
+        except (OSError, ProbeError):
+            return None
+        # 只存版本号，避免首次运行提示、路径或环境诊断进入缓存。
+        match = re.search(r'(?<![\w.])v?(\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?)(?!\w|\.\d)', text)
+        return match[1] if match else None
+
+
+def probe_catalog(cli, *, allow_fallback=True, timeout=30, stop=None):
+    if cli not in CLIS:
+        raise ProbeError('不支持的 CLI')
+    with tempfile.TemporaryDirectory(prefix='cli-agent-runner-models-') as cwd:
+        cmd = _Commands(cli, cwd, timeout, stop)
+        try:
+            if cli == 'codex':
+                if directory_policy() is None:
+                    try:
+                        return parse_codex(_json_document(cmd.run('debug', 'models')))
+                    except UnsupportedCommand:
+                        pass
+                # 目录版避免 debug models 读取普通 CLI 的提供商设置，只刷新原生缓存的视图。
+                home = None if directory_policy() is not None else os.environ.get('CODEX_HOME')
+                path = Path(home or Path.home() / '.codex') / 'models_cache.json'
+                return parse_codex(json.loads(path.read_bytes()), 'Codex models_cache.json')
+            if cli == 'doubao':
+                return parse_doubao(_json_document(cmd.run('model', 'list', '--json')))
+            if cli == 'copilot':
+                return parse_copilot(cmd.run('help', 'config'), cmd.run('--help'))
+            if cli == 'antigravity':
+                return parse_agy(cmd.run('models'), cmd.run('--help'))
+            if cli == 'claude':
+                return parse_claude(_stream(cmd, cli))
+            options = help_levels(cmd.run('--help'), '--effort')
+            # 首次探测为只读 stream-json 后备握手预留同一总时限的一部分。
+            deadline = cmd.end
+            if allow_fallback:
+                cmd.end -= max(0, deadline - time.monotonic()) / 3
+            try:
+                return parse_acp(_acp(cmd), options)
+            except (ProbeError, OSError, KeyError, TypeError, ValueError, AttributeError):
+                if not allow_fallback:
+                    raise
+                cmd.end = deadline
+                return parse_claude(_stream(cmd, cli), candidate=True, efforts=options)
+        except ProbeError:
+            raise
+        except (OSError, KeyError, TypeError, ValueError, AttributeError):
+            raise ProbeError('无法读取 CLI 模型目录或目录格式已变化') from None
