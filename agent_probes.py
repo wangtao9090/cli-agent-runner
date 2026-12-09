@@ -16,7 +16,7 @@ from typing import TypedDict, NotRequired
 from agent_adapters import CLI_NAMES
 from agent_adapters.common import effort_name, model_name
 from agent_types import AdapterError
-from cli_env import find_bin, normalized_path, provider_env_keys
+from cli_env import directory_policy, find_bin, native_environment, normalized_path, provider_env_keys
 
 CLIS = CLI_NAMES
 COMMON_ENV = ('HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM',
@@ -193,7 +193,7 @@ class _Commands:
         self.cwd = cwd
         self.end = time.monotonic() + timeout
         self.stop = stop
-        self.env = {k: os.environ[k] for k in (*COMMON_ENV, *provider_env_keys(cli)) if k in os.environ}
+        self.env = native_environment(COMMON_ENV, provider_env_keys(cli))
         self.env.update(PATH=normalized_path(), TMPDIR=cwd, NO_COLOR='1', DISABLE_AUTOUPDATER='1')
         if cli == 'codebuddy':
             self.env['CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS'] = '1'
@@ -277,6 +277,9 @@ _BUDDY_ARGS = ['--setting-sources', '', '--strict-mcp-config', '--mcp-config', '
 
 def _stream(cmd, cli):
     args = ['--safe-mode', '--no-session-persistence', '--tools', ''] if cli == 'claude' else _BUDDY_ARGS
+    if cli == 'claude' and directory_policy() is not None:
+        args += ['--restricted', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+                 '--permission-mode', 'plan', '--permission-prompts', 'none']
     args = [*args, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose']
     message = {'type': 'control_request', 'request_id': 'catalog', 'request': {'subtype': 'initialize'}}
     def response(event, msg):
@@ -336,11 +339,15 @@ def probe_catalog(cli, *, allow_fallback=True, timeout=30, stop=None):
         cmd = _Commands(cli, cwd, timeout, stop)
         try:
             if cli == 'codex':
-                try:
-                    return parse_codex(_json_document(cmd.run('debug', 'models')))
-                except UnsupportedCommand:
-                    path = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'models_cache.json'
-                    return parse_codex(json.loads(path.read_bytes()), 'Codex models_cache.json')
+                if directory_policy() is None:
+                    try:
+                        return parse_codex(_json_document(cmd.run('debug', 'models')))
+                    except UnsupportedCommand:
+                        pass
+                # 目录版避免 debug models 读取普通 CLI 的提供商设置，只刷新原生缓存的视图。
+                home = None if directory_policy() is not None else os.environ.get('CODEX_HOME')
+                path = Path(home or Path.home() / '.codex') / 'models_cache.json'
+                return parse_codex(json.loads(path.read_bytes()), 'Codex models_cache.json')
             if cli == 'doubao':
                 return parse_doubao(_json_document(cmd.run('model', 'list', '--json')))
             if cli == 'copilot':

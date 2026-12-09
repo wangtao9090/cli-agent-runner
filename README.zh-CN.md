@@ -24,7 +24,26 @@ codex mcp add cli-agent-runner -- "$repo/.venv/bin/python" "$repo/server.py"
 
 Claude 桌面端可安装 [`cli-agent-runner-0.8.1.mcpb`](dist/cli-agent-runner-0.8.1.mcpb)。已安装 `ai-crew` 扩展时，先停用旧扩展，再安装新版。包内包含 MCP 服务和依赖声明。安装扩展前请先装好 `uv`，扩展会用它启动服务并安装 Python 依赖。
 
-用 `bash build-mcpb.sh` 重新打包。用 `.venv/bin/python -m unittest discover -s tests -v` 运行离线测试。
+用 `bash build-mcpb.sh build/mcpb-check` 打包到单独目录。用 `.venv/bin/python -m unittest discover -s tests -v` 运行离线测试。
+
+## 构建目录版插件
+
+Claude Code 和 Codex 均可使用目录版插件。目录版任务为只读，运行数据与普通版隔离。两个插件包使用同一份 Python 依赖锁。
+
+```bash
+python3.11 build-directory-plugins.py
+claude plugin validate --profile directory build/directory-plugins/claude
+claude --plugin-dir build/directory-plugins/claude
+```
+
+在 Codex 中添加刚构建的本地市场，再安装插件：
+
+```bash
+codex plugin marketplace add ./build/directory-plugins
+codex plugin add cli-agent-runner@cli-agent-runner-local
+```
+
+派发前先选择允许插件使用的本机 CLI。 [目录版设置](https://github.com/wangtao9090/cli-agent-runner/blob/main/packaging/README.zh-CN.md)
 
 ## 试运行离线演示
 

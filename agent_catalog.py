@@ -69,7 +69,7 @@ def _valid_entry(cli, entry):
 
 class Catalog:
     def __init__(self, data_dir=None, *, probe=probe_catalog, version=cli_version,
-                 monotonic=time.monotonic, sleep=asyncio.sleep):
+                 monotonic=time.monotonic, sleep=asyncio.sleep, enabled_clis=CLIS):
         self.root = resolve_data_dir(data_dir)
         self.path = self.root / 'catalog.json'
         self._probe = probe
@@ -77,11 +77,13 @@ class Catalog:
         self._clock = monotonic
         self._sleep = sleep
         self._checked = {}
-        self._version_locks = {cli: threading.Lock() for cli in CLIS}
+        self.clis = tuple(enabled_clis)
+        self._version_locks = {cli: threading.Lock() for cli in self.clis}
 
-    @staticmethod
-    def _check_cli(cli):
-        if cli not in CLIS:
+    def _check_cli(self, cli):
+        if cli not in self.clis:
+            if self.clis != CLIS:
+                raise CatalogError('目录版未启用该 CLI。请在目录版设置中选择要启用的 CLI')
             raise CatalogError('不支持的 CLI，可选 ' + '、'.join(CLIS))
 
     def _read(self):
@@ -92,7 +94,7 @@ class Catalog:
             return {}
         if not isinstance(entries, dict):
             return {}
-        return {cli: entry for cli, entry in entries.items() if cli in CLIS and _valid_entry(cli, entry)}
+        return {cli: entry for cli, entry in entries.items() if cli in self.clis and _valid_entry(cli, entry)}
 
     def _entry(self, cli):
         return self._read().get(cli, _unknown(cli))
@@ -167,8 +169,10 @@ class Catalog:
         return self._refresh(cli)
 
     def _all(self, stop=None):
-        with ThreadPoolExecutor(max_workers=len(CLIS), thread_name_prefix='cli-models') as pool:
-            pending = [pool.submit(self._refresh, cli, stop) for cli in CLIS]
+        if not self.clis:
+            return []
+        with ThreadPoolExecutor(max_workers=len(self.clis), thread_name_prefix='cli-models') as pool:
+            pending = [pool.submit(self._refresh, cli, stop) for cli in self.clis]
             return [f.result() for f in pending]
 
     def list(self, cli=None, refresh=False) -> list[CatalogEntry]:
@@ -178,7 +182,7 @@ class Catalog:
         if refresh:
             return self._all()
         current = self._read()
-        return [current.get(key, _unknown(key)) for key in CLIS]
+        return [current.get(key, _unknown(key)) for key in self.clis]
 
     async def run_periodic(self):
         """由 MCP 生命周期创建并取消；时点锚定服务启动，取消时清理本轮 CLI。"""

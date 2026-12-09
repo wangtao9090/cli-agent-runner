@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from agent_types import CliResult, LaunchSpec, Request
-from cli_env import provider_env_keys
+from cli_env import directory_policy, provider_env_keys
 
 from .common import executable, parse_result_event, validate
 
@@ -29,6 +29,8 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
         "--strict-mcp-config", "--mcp-config", _EMPTY_MCP, "--permission-prompts", "none",
     ]
     if request.mode == "read":
+        if directory_policy() is not None:
+            argv.append("--restricted")
         argv += ["--permission-mode", "plan", "--tools", _READ_TOOLS]
     elif request.mode == "write":
         settings = {

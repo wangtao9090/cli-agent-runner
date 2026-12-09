@@ -2,6 +2,7 @@
 """CLI Agent Runner 的 stdio MCP 入口。"""
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import logging
@@ -14,9 +15,8 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 import agent_runner
-from agent_adapters import CLI_NAMES
 from agent_catalog import Catalog
-from cli_env import DATA_DIR_ENV
+from cli_env import DATA_DIR_ENV, DIRECTORY_FLAG, directory_policy, enable_directory_mode
 
 app = Server("cli-agent-runner")
 catalog = Catalog()
@@ -28,31 +28,45 @@ MAX_WAIT_SEC = 1500
 
 @app.list_tools()
 async def list_tools() -> list[types.Tool]:
+    policy = directory_policy()
+    cli_schema = {"type": "string"}
+    if catalog.clis:
+        cli_schema["enum"] = list(catalog.clis)
+    permission_help = (
+        "新任务仅支持只读，不创建工作树。仅可查看、取消和续聊目录版任务。" if policy else
+        "新任务省略 mode 时用 full（本机原生全权限，可写工作目录外）。"
+        "续聊省略 mode 时沿用原档位。需要只读或受限编辑时，显式提供 read 或 write。"
+    )
     return [
         types.Tool(
             name="agent",
+            title="CLI Agent 任务",
+            annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True),
             description=(
                 "派发任务给本机 CLI 子代理，或凭 job 查询、等待和取消。新任务需提供 cli、prompt 和绝对 cwd。"
-                "新任务省略 mode 时用 full（本机原生全权限，可写工作目录外）。"
-                "续聊省略 mode 时沿用原档位。需要只读或受限编辑时，显式提供 read 或 write。"
-                "先用 agent_models 查看模型和推理强度。"
+                + permission_help + "先用 agent_models 查看模型和推理强度。"
             ),
             inputSchema={
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "cli": {"type": "string", "enum": list(CLI_NAMES)},
+                    "cli": cli_schema,
                     "prompt": {"type": "string", "minLength": 1, "description": "完整任务书和授权范围"},
                     "cwd": {"type": "string", "minLength": 1, "description": "工作目录的绝对路径"},
                     "mode": {
                         "type": "string",
-                        "enum": ["read", "write", "full"],
-                        "description": "read 只读，write 需 Git 仓库，full 为原生全权限。续聊沿用原档位。",
+                        "enum": ["read"] if policy else ["read", "write", "full"],
+                        "description": (
+                            "目录版仅支持 read。" if policy else
+                            "read 只读，write 需 Git 仓库，full 为原生全权限。续聊沿用原档位。"
+                        ),
                     },
                     "model": {"type": "string", "minLength": 1},
                     "effort": {"type": "string", "minLength": 1},
                     "session": {"type": "string", "minLength": 1, "description": "CLI Agent Runner 已登记的 CLI 会话号"},
-                    "worktree": {"type": "boolean", "default": False, "description": "从当前 HEAD 新建独立工作树"},
+                    **({} if policy else {"worktree": {
+                        "type": "boolean", "default": False, "description": "从当前 HEAD 新建独立工作树",
+                    }}),
                     "job": {"type": "string", "minLength": 1, "description": "查询、等待或取消的任务号"},
                     "wait_sec": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_SEC, "default": DEFAULT_WAIT_SEC},
                     "cancel": {"type": "boolean", "default": False},
@@ -61,15 +75,17 @@ async def list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="agent_models",
+            title="CLI 模型目录",
+            annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True),
             description=(
-                "查询本机 CLI 的可用模型、推理强度和刷新状态。省略 cli 时查询全部。"
+                "查询本机 CLI 的可用模型、推理强度和刷新状态。省略 cli 时查询全部已启用的 CLI。"
                 "传 refresh=true 立即刷新，省略时查询缓存。服务启动时和运行期间每 24 小时自动刷新。"
             ),
             inputSchema={
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "cli": {"type": "string", "enum": list(CLI_NAMES)},
+                    "cli": cli_schema,
                     "refresh": {"type": "boolean", "default": False},
                 },
             },
@@ -91,6 +107,11 @@ def dispatch(args: dict[str, Any]) -> str:
         raise ValueError("取消需要提供 job")
     if missing := [key for key in ("cli", "prompt", "cwd") if not args.get(key)]:
         raise ValueError(f"新任务缺少参数：{', '.join(missing)}")
+
+    policy = directory_policy()
+    if policy:
+        mode = args.get("mode", "read")
+        policy.check_job(args["cli"], mode, worktree=args.get("worktree", False))
 
     request = agent_runner.resolve_request(
         cli=args["cli"],
@@ -126,7 +147,8 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
 
 async def main() -> None:
     # 任务、会话和写锁沿用本次启动时目录缓存选定的物理根。
-    os.environ[DATA_DIR_ENV] = str(catalog.root)
+    if directory_policy() is None:
+        os.environ[DATA_DIR_ENV] = str(catalog.root)
     refresh = asyncio.create_task(catalog.run_periodic())
     try:
         async with stdio_server() as (read, write):
@@ -138,4 +160,12 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument(DIRECTORY_FLAG, action="store_true", help="启动目录版只读服务")
+    if parser.parse_args().directory_mode:
+        try:
+            policy = enable_directory_mode()
+        except ValueError as exc:
+            parser.error(str(exc))
+        catalog = Catalog(enabled_clis=policy.clis)
     asyncio.run(main())

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "cli-agent-runner",
+  "description": "Delegate read-only tasks to selected local AI CLIs and retrieve the results from Codex.",
+  "author": {"name": "Wang Tao"},
+  "license": "MIT",
+  "repository": "https://github.com/wangtao9090/cli-agent-runner",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true
+    }
+  }
+}

@@ -1,12 +1,13 @@
 """Codex 非交互任务和续聊。"""
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from pathlib import Path
 
 from agent_types import CliResult, LaunchSpec, Request
-from cli_env import provider_env_keys
+from cli_env import directory_policy, provider_env_keys
 
 from .common import error_message, executable, exit_error, model_name, nonempty, output_events, read_output, token_usage, validate
 
@@ -31,15 +32,35 @@ def default_model() -> str | None:
         return None
 
 
+def _directory_config(cwd: Path) -> list[str]:
+    # 包含父目录，避免子目录任务继承 Git 项目根保存的信任状态。
+    projects = ", ".join(
+        f'{json.dumps(str(path), ensure_ascii=False)} = {{ trust_level = "untrusted" }}'
+        for path in (cwd, *cwd.parents)
+    )
+    return [
+        "--strict-config", "-c", "projects={" + projects + "}", "-c", "mcp_servers={}",
+        "-c", "project_doc_max_bytes=0", "-c", "allow_login_shell=false", "-c", 'web_search="disabled"',
+        "--disable", "hooks", "--disable", "plugins", "--disable", "remote_plugin",
+        "--disable", "shell_snapshot", "--disable", "apps",
+        "--disable", "mcp_connection_sharing", "--disable", "skill_mcp_dependency_install",
+    ]
+
+
 def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     validate(request)
     argv = [executable("codex", "CODEX_BIN"), "exec"]
     if request.session is not None:
         argv.append("resume")
     argv += ["--ignore-user-config", "--json", "-o", str(job_dir / "last_message.txt")]
+    policy = directory_policy()
+    if policy:
+        argv += _directory_config(request.cwd)
     if request.mode != "write":
         argv.append("--skip-git-repo-check")
-    model = request.model if request.model is not None else default_model()
+    model = request.model
+    if model is None and policy is None:
+        model = default_model()
     if model is not None:
         argv += ["-m", model]
     if request.effort is not None:

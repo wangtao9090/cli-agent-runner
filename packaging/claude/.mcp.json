@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "cli-agent-runner": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run", "--locked", "--project", "${CLAUDE_PLUGIN_ROOT}",
+        "${CLAUDE_PLUGIN_ROOT}/server.py", "--directory-mode"
+      ]
+    }
+  }
+}

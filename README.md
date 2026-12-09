@@ -24,7 +24,26 @@ Reuse your data directory across an upgrade to keep existing job IDs and session
 
 For Claude Desktop, install [`cli-agent-runner-0.8.1.mcpb`](dist/cli-agent-runner-0.8.1.mcpb). If you have the `ai-crew` extension installed, disable it before installing the new one. The bundle includes the server and its dependency declaration. Install `uv` before opening it so the extension can start the server and resolve its Python dependencies.
 
-Run `bash build-mcpb.sh` to rebuild the package and `.venv/bin/python -m unittest discover -s tests -v` to run the offline tests.
+Run `bash build-mcpb.sh build/mcpb-check` to rebuild into a separate folder and `.venv/bin/python -m unittest discover -s tests -v` to run the offline tests.
+
+## Build the directory plugins
+
+Claude Code and Codex can use the directory edition. It uses read-only task permissions and separate state. Both plugin packages use the same Python dependency lock.
+
+```bash
+python3.11 build-directory-plugins.py
+claude plugin validate --profile directory build/directory-plugins/claude
+claude --plugin-dir build/directory-plugins/claude
+```
+
+For Codex, add the built marketplace and install its plugin:
+
+```bash
+codex plugin marketplace add ./build/directory-plugins
+codex plugin add cli-agent-runner@cli-agent-runner-local
+```
+
+Select the local CLIs the plugin may use before dispatching a task. [Directory plugin setup](https://github.com/wangtao9090/cli-agent-runner/blob/main/packaging/README.md)
 
 ## Try the offline demo
 

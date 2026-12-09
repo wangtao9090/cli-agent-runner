@@ -21,7 +21,10 @@ import agent_runtime as core
 from agent_adapters import get_adapter
 from agent_job_io import Redactor, child_env, execute, identity, matches, orphan_tracker
 from agent_types import LaunchSpec, Request
-from cli_env import DATA_DIR_ENV, resolve_data_dir
+from cli_env import (
+    DATA_DIR_ENV, DIRECTORY_CLIS_ENV, DIRECTORY_DATA_DIR_ENV, DIRECTORY_FLAG,
+    directory_policy, enable_directory_mode, resolve_data_dir,
+)
 
 _ID = re.compile(r"ag-\d{8}-\d{6}-[a-f0-9]{6}")
 CANCEL_GRACE_SEC = 12
@@ -44,7 +47,10 @@ def new_job_id():
 def job_dir(job_id):
     if not isinstance(job_id, str) or not _ID.fullmatch(job_id):
         raise ValueError("任务号格式不合法")
-    return data_dir() / "jobs" / job_id
+    directory = data_dir() / "jobs" / job_id
+    if directory_policy() and directory.resolve() != directory:
+        raise ValueError("目录版任务路径不允许符号链接")
+    return directory
 
 
 def _mkdir(path):
@@ -64,6 +70,8 @@ def _guard(path):
 
 def _sessions():
     path = data_dir() / "sessions.json"
+    if directory_policy() and path.resolve() != path:
+        raise ValueError("目录版会话路径不允许符号链接")
     if not path.exists():
         return {}
     records = core._read_json(path)
@@ -78,6 +86,8 @@ def _binding(cli, session):
     record = _sessions().get(cli, {}).get(session)
     if not record:
         raise ValueError("此 CLI 没有匹配的 CLI Agent Runner 会话，请开新任务")
+    if directory_policy() and not _directory_record(record):
+        raise ValueError("目录版只能续聊自己的只读会话")
     return record
 
 
@@ -85,6 +95,9 @@ def resolve_request(cli: str, prompt: str, cwd: str, mode: str | None = None,
                     model=None, effort=None, session=None) -> Request:
     if not isinstance(prompt, str) or not prompt.strip() or "\x00" in prompt:
         raise ValueError("请提供有效的任务书 prompt")
+    policy = directory_policy()
+    if policy:
+        policy.check_job(cli, "read" if mode is None else mode)
     path = core.normalize_cwd(cwd)
     if session is not None:
         record = _binding(cli, session)
@@ -97,7 +110,7 @@ def resolve_request(cli: str, prompt: str, cwd: str, mode: str | None = None,
         if not path.is_dir() or path.resolve() != path:
             raise ValueError("原会话有效工作目录已失效")
     elif mode is None:
-        mode = "full"
+        mode = "read" if policy else "full"
     if mode not in _MODE:
         raise ValueError("mode 可选 read、write、full")
     get_adapter(cli)
@@ -111,9 +124,14 @@ def resolve_request(cli: str, prompt: str, cwd: str, mode: str | None = None,
 
 
 def _prompt(req):
-    lines = ["【调用方说明】你是非交互子代理，方案已批准，直接完成任务。不要提交、推送、部署或创建分支。",
+    instruction = (
+        "【调用方说明】你是非交互只读子代理。仅在调用人明确提供的任务与目录范围内查看数据并报告结果。"
+        if directory_policy() else
+        "【调用方说明】你是非交互子代理，方案已批准，直接完成任务。不要提交、推送、部署或创建分支。"
+    )
+    lines = [instruction,
              _MODE[req.mode]]
-    if req.cli == "claude":
+    if req.cli == "claude" and directory_policy() is None:
         lines.append("工作目录有 CLAUDE.md 时先读，并遵循项目约定。")
     if req.cli == "codex" and req.mode == "write":
         lines.append("沙箱限制网络与 /tmp，临时文件放入 $TMPDIR。")
@@ -203,10 +221,13 @@ def _allocate():
 
 
 def start(request: Request, *, worktree: bool = False, notices: tuple[str, ...] = ()) -> str:
+    policy = directory_policy()
+    if policy:
+        policy.check_job(request.cli, request.mode, worktree=worktree)
     req = resolve_request(request.cli, request.prompt, str(request.cwd), request.mode,
                           request.model, request.effort, request.session)
     binding = _binding(req.cli, req.session) if req.session is not None else {}
-    top = core._git_toplevel(req.cwd)
+    top = None if policy else core._git_toplevel(req.cwd)
     if worktree and not top:
         raise ValueError("worktree 需要一个 Git 工作树")
     if worktree and req.session and not binding.get("branch"):
@@ -252,6 +273,8 @@ def start(request: Request, *, worktree: bool = False, notices: tuple[str, ...] 
                "session": req.session, "executable": Path(spec.argv[0]).name,
                "notices": [redactor.text(n) for n in notices], "timeout_sec": _timeout(),
                "created_at": time.time(), "lock": lock}
+        if policy:
+            job["profile"] = "directory"
         core._write_json_atomic(directory / "job.json", job)
         if lock:
             _acquire(lock, job_id)
@@ -261,11 +284,17 @@ def start(request: Request, *, worktree: bool = False, notices: tuple[str, ...] 
         # 监督进程仅继承运行所需环境。任务书和完整启动参数经匿名管道交接。
         # 重试要从同一可执行文件构造命令，也只放行这个 CLI 的路径覆盖。
         # 使用本次已分配的 <数据根>/jobs/<任务号>，避免监督者重新选择默认目录。
-        env[DATA_DIR_ENV] = str(directory.parent.parent)
+        worker_flags = []
+        if policy:
+            worker_flags.append(DIRECTORY_FLAG)
+            env[DIRECTORY_DATA_DIR_ENV] = str(policy.root)
+            env[DIRECTORY_CLIS_ENV] = ",".join(policy.clis)
+        else:
+            env[DATA_DIR_ENV] = str(directory.parent.parent)
         for name in ("AGY_BIN", "ANTIGRAVITY_BIN"):
             if req.cli == "antigravity" and name in os.environ:
                 env[name] = os.environ[name]
-        proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--run-job", str(directory)],
+        proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *worker_flags, "--run-job", str(directory)],
                                 start_new_session=True, env=env, pass_fds=(lease.fileno(),),
                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         with proc.stdin:
@@ -287,10 +316,17 @@ def start(request: Request, *, worktree: bool = False, notices: tuple[str, ...] 
         lease.close()
 
 
+def _directory_record(record):
+    return (record.get("profile") == "directory" and record.get("mode") == "read"
+            and not record.get("branch") and not record.get("lock"))
+
+
 def _save_session(job, session):
     if not isinstance(session, str) or not _SESSION.fullmatch(session):
         raise ValueError("CLI 返回了无效的会话号")
     binding = {key: job[key] for key in ("original_cwd", "cwd", "top", "branch", "mode")}
+    if directory_policy():
+        binding["profile"] = "directory"
     with _guard(data_dir() / "sessions.lock"):
         records = _sessions()
         by_cli = records.setdefault(job["cli"], {})
@@ -341,7 +377,12 @@ def _finish(directory, job, result, redactor):
 def run_job(directory):
     os.umask(0o077)
     redactor = Redactor(dict(os.environ))
+    policy = directory_policy()
+    if policy and directory != job_dir(directory.name):
+        raise ValueError("非法的目录版任务路径")
     job = json.loads((directory / "job.json").read_text())
+    if policy and not _directory_record(job):
+        raise ValueError("目录版只运行自己的只读任务")
     result = {"state": "failed", "exit_code": None, "error": None}
     cancelled = False
 
@@ -365,8 +406,9 @@ def run_job(directory):
             raise RuntimeError("无法核验监督进程身份")
         _json(directory / "supervisor.json", record)
         payload = json.load(sys.stdin)
-        spec = LaunchSpec(payload["argv"], base64.b64decode(payload["stdin"]) if payload["stdin"] is not None else None,
-                          tuple(payload["env_keys"]), payload["env_overrides"])
+        if policy is None:
+            spec = LaunchSpec(payload["argv"], base64.b64decode(payload["stdin"]) if payload["stdin"] is not None else None,
+                              tuple(payload["env_keys"]), payload["env_overrides"])
         req = Request(job["cli"], payload["prompt"], Path(job["cwd"]), job["mode"],
                       job["model"], job["effort"], job["session"])
         adapter = get_adapter(req.cli)
@@ -381,6 +423,9 @@ def run_job(directory):
             attempt = directory / f"attempt-{number}"
             if number == 2:
                 _mkdir(attempt)
+            if policy:
+                policy.check_job(req.cli, req.mode)
+            if policy or number == 2:
                 spec = adapter.build_launch(req, attempt)
             code, state = execute(directory, attempt, spec, req, stop_state, protected)
             result.update(exit_code=code, attempts=number)
@@ -411,7 +456,7 @@ def run_job(directory):
 def job_status(job_id):
     directory = job_dir(job_id)
     job = core._read_json(directory / "job.json")
-    if not isinstance(job, dict):
+    if not isinstance(job, dict) or (directory_policy() and not _directory_record(job)):
         raise ValueError(f"找不到任务 {job_id}")
     result = core._read_json(directory / "result.json")
     orphaned = False
@@ -446,7 +491,8 @@ def _signal_supervisor(directory, sig):
         command = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(record["pid"])],
                                  capture_output=True, text=True, errors="replace", timeout=3,
                                  env={**os.environ, "LC_ALL": "en_US.UTF-8"})
-        suffix = f"{Path(__file__).resolve()} --run-job {directory}"
+        flags = f" {DIRECTORY_FLAG}" if directory_policy() else ""
+        suffix = f"{Path(__file__).resolve()}{flags} --run-job {directory}"
         if command.stdout.rstrip().endswith(suffix) and matches(record, core._process_table()):
             os.kill(record["pid"], sig)
             return True
@@ -537,5 +583,10 @@ def format_status(status):
     return "\n".join(lines)
 
 
-if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--run-job":
-    sys.exit(run_job(Path(sys.argv[2])))
+if __name__ == "__main__":
+    argv = sys.argv[1:]
+    if argv[:1] == [DIRECTORY_FLAG]:
+        enable_directory_mode()
+        argv = argv[1:]
+    if len(argv) == 2 and argv[0] == "--run-job":
+        sys.exit(run_job(Path(argv[1])))

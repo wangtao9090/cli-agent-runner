@@ -41,7 +41,7 @@ _TOKEN_COUNTS = {
 
 
 def child_env(spec: LaunchSpec) -> dict[str, str]:
-    env = {key: os.environ[key] for key in (*_COMMON, *spec.env_keys) if key in os.environ}
+    env = cli_env.native_environment(_COMMON, spec.env_keys)
     env["PATH"] = cli_env.normalized_path(env.get("PATH", ""))
     return {**env, **spec.env_overrides}
 
