@@ -67,7 +67,9 @@ codebuddy mcp list
 
 ### WorkBuddy 桌面端
 
-打开连接器管理页面，选择 **自定义连接器**。在 MCP 配置编辑器中加入上面的 JSON 条目。如果你的版本使用表单，就填写相应的 STDIO 字段。官方连接器格式支持通过 `command` 和 `args` 启动本地进程，本包仍待 WorkBuddy 桌面端实机验收。 [WorkBuddy 连接器指南](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Connector) · [连接器格式](https://open.workbuddy.cn/docs/connector)
+打开 **专家 · 技能 · 连接器 → 连接器 → 自定义连接器 → 添加 MCP Server**，在 MCP 配置编辑器中加入上面的 JSON 条目并保存。如果你的版本使用表单，就填写相应的 STDIO 命令和参数。返回服务器列表，如果 WorkBuddy 提示首次连接需要确认，对 CLI Agent Runner 选择 **信任**。 [WorkBuddy 连接器指南](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Connector) · [连接器格式](https://open.workbuddy.cn/docs/connector)
+
+WorkBuddy 桌面端 5.12.3 已通过下方的任务派发、结果取回和同会话续聊验收。
 
 ### 豆包 Work 桌面端
 
@@ -85,9 +87,13 @@ run
 --directory-mode
 ```
 
-实测豆包 Work 2.38.20 会传入不同的 `UV_DEFAULT_INDEX`，使 `--locked` 提示锁文件需要更新。上述参数已在桌面启动验收中成功使用发布包的锁文件。如果宿主找不到 Python，可以在连接器环境变量中把 `UV_PYTHON` 设为本机 Python 3.11 或以上的绝对路径。豆包应用插件市场接入要求远程 HTTP 或 SSE 服务。 [豆包应用插件市场要求](https://open.doubao.com/apps-plugin/docs/release/package-and-submit)
+实测豆包 Work 2.38.20 会传入不同的 `UV_DEFAULT_INDEX`，使 `--locked` 提示锁文件需要更新。如果宿主找不到 Python，可以在连接器环境变量中把 `UV_PYTHON` 设为本机 Python 3.11 或以上的绝对路径。豆包应用插件市场接入要求远程 HTTP 或 SSE 服务。 [豆包应用插件市场要求](https://open.doubao.com/apps-plugin/docs/release/package-and-submit)
+
+豆包 Work 2.38.20 已使用发布包的锁文件通过下方的任务派发、结果取回和同会话续聊验收。
 
 ## 验收接入
+
+两款桌面端都在 macOS 上使用固定版本 `plugins-v0.8.2` 和已登录的 Codex CLI 进行了实测。Codex 读取合成样例文件并返回首行，宿主按任务号取回结果，再用返回的会话号要求复述原文并加上后缀。两个续聊结果均符合预期，测试文件保持原样。
 
 1. 重启宿主或重新加载 MCP 配置。在宿主的工具列表里确认 `cli-agent-runner` 提供了 `agent` 和 `agent_models`。
 2. 全新安装默认不启用任何 CLI。按设置说明明确启用 Claude Code、Codex 或两者。上面的宿主配置无需登录令牌或 API 密钥，在所选 CLI 内直接登录即可。 [启用本机 CLI](README.zh-CN.md#启用本机-cli)

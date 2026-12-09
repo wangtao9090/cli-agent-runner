@@ -26,6 +26,8 @@ You can also use the current versioned tag to pin both installs. [GitHub install
 
 For Antigravity, CodeBuddy Code, WorkBuddy, Doubao Work, and other macOS hosts that support a local MCP process, use the same read-only server over stdio. [Local MCP installation](HOSTS.md)
 
+WorkBuddy Desktop 5.12.3 and Doubao Work 2.38.20 both completed a real read-only Codex CLI task on macOS. Each host dispatched the task, retrieved it by job ID, and resumed the same session with `plugins-v0.8.2`. [Validation steps](HOSTS.md#check-that-it-works)
+
 ## Enable a local CLI
 
 The provider selection starts empty. Create or edit `~/.claude/cli-agent-runner-directory/settings.json` to list the exact CLIs you want to use, then restart the host.

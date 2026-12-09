@@ -67,7 +67,9 @@ Registration and the local MCP connection were tested. [CodeBuddy Code MCP docum
 
 ### WorkBuddy desktop
 
-Open the connector manager and select **自定义连接器** (Custom Connector). Add the JSON entry in the MCP configuration editor, or fill in the STDIO fields if your version uses a form. The published format supports `command` and `args` for a local process. A live run of this package in WorkBuddy desktop remains unverified. [WorkBuddy connector guide](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Connector) · [Connector format](https://open.workbuddy.cn/docs/connector)
+Open **Experts · Skills · Connectors → Connectors → Custom connectors → Add MCP Server**. Add the JSON entry in the MCP configuration editor and save it. If your version uses a form, fill in the STDIO command and arguments. Return to the server list and select **Trust** for CLI Agent Runner if WorkBuddy asks for first-connection approval. [WorkBuddy connector guide](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Connector) · [Connector format](https://open.workbuddy.cn/docs/connector)
+
+WorkBuddy Desktop 5.12.3 passed the dispatch, result retrieval, and same-session follow-up checks below.
 
 ### Doubao Work desktop
 
@@ -85,9 +87,13 @@ run
 --directory-mode
 ```
 
-Doubao Work 2.38.20 set a different `UV_DEFAULT_INDEX` in our test. The `--locked` launcher reported that the lockfile needed an update. The arguments above used the published lock successfully in the desktop startup test. If the app cannot find Python, set `UV_PYTHON` in the connector to the absolute path of an installed Python 3.11 or later. The Doubao app plugin marketplace requires a remote HTTP or SSE server. [Doubao marketplace requirements](https://open.doubao.com/apps-plugin/docs/release/package-and-submit)
+Doubao Work 2.38.20 set a different `UV_DEFAULT_INDEX` in our test. The `--locked` launcher reported that the lockfile needed an update. If the app cannot find Python, set `UV_PYTHON` in the connector to the absolute path of an installed Python 3.11 or later. The Doubao app plugin marketplace requires a remote HTTP or SSE server. [Doubao marketplace requirements](https://open.doubao.com/apps-plugin/docs/release/package-and-submit)
+
+Doubao Work 2.38.20 passed the dispatch, result retrieval, and same-session follow-up checks below using the published lock.
 
 ## Check that it works
+
+The desktop tests used the pinned `plugins-v0.8.2` package on macOS and a signed-in Codex CLI. Each delegate read a synthetic file and returned its first line. The host retrieved that result by job ID and used the returned session ID to ask for the same text with a suffix. Both follow-ups returned the expected text and the test files stayed unchanged.
 
 1. Restart the host or reload its MCP configuration. In the host’s tool list, look for `agent` and `agent_models` under `cli-agent-runner`.
 2. A fresh installation has no delegates enabled. Follow the setup guide to explicitly enable Claude Code, Codex, or both. The host configuration above needs no login tokens or API keys. Sign in through the selected CLI itself. [Enable a local CLI](README.md#enable-a-local-cli)

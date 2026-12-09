@@ -8,6 +8,8 @@ CLI Agent Runner 是一个 stdio MCP 服务。它把任务书派给本机的 Cod
 
 任何能在 macOS 上启动本地 stdio MCP 的宿主都可以按通用说明接入锁定依赖的只读包。说明包含 Antigravity、CodeBuddy Code、WorkBuddy、豆包 Work 的配置方式，以及用于验证连接的样例任务。 [通用 MCP 安装](https://github.com/wangtao9090/cli-agent-runner/blob/main/packaging/HOSTS.zh-CN.md)
 
+已在 macOS 上用 `plugins-v0.8.2` 和已登录的 Codex CLI 实测 WorkBuddy 桌面端 5.12.3 和豆包 Work 2.38.20。两个宿主均成功派发真实只读后台任务、按任务号取回结果，并使用同一个会话号续聊。
+
 ### 普通服务和 Claude 桌面端扩展
 
 普通版面向 macOS，需要 Python 3.11 或更高版本。按需安装并登录要使用的 CLI。Antigravity 的命令名是 `agy`。普通版在新任务省略 `mode` 时默认使用 `full`。

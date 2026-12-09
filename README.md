@@ -8,6 +8,8 @@ CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to local 
 
 For any macOS host that can start a local stdio MCP server, use the locked, read-only package. It includes setup for Antigravity, CodeBuddy Code, WorkBuddy, and Doubao Work, plus a sample task you can use to check the connection. [Local MCP installation](https://github.com/wangtao9090/cli-agent-runner/blob/main/packaging/HOSTS.md)
 
+WorkBuddy Desktop 5.12.3 and Doubao Work 2.38.20 were tested on macOS with the `plugins-v0.8.2` package and a signed-in Codex CLI. Both dispatched a real read-only background task, retrieved its result by job ID, and continued it using the same session ID.
+
 ### Ordinary server and Claude Desktop extension
 
 The ordinary server targets macOS and requires Python 3.11 or later. Install and sign in to the CLIs you plan to use. The Antigravity executable is named `agy`. The ordinary server defaults new tasks to `full` when the caller omits `mode`.

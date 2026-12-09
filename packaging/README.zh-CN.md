@@ -26,6 +26,8 @@ codex plugin add cli-agent-runner@cli-agent-runner-local
 
 Antigravity、CodeBuddy Code、WorkBuddy、豆包 Work 等能启动本地 MCP 的 macOS 宿主，可以通过 stdio 接入同一个只读服务。 [通用 MCP 安装](HOSTS.zh-CN.md)
 
+已在 macOS 上用 `plugins-v0.8.2` 和真实 Codex CLI 实测 WorkBuddy 桌面端 5.12.3 和豆包 Work 2.38.20。两个宿主均完成只读派发、按任务号取回结果，并使用原会话号续聊。 [验收步骤](HOSTS.zh-CN.md#验收接入)
+
 ## 启用本机 CLI
 
 默认没有启用任何 CLI。创建或编辑 `~/.claude/cli-agent-runner-directory/settings.json`，填写要启用的 CLI，然后重启宿主。
