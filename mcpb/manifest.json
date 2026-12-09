@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "cli-agent-runner",
   "display_name": "CLI Agent Runner",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Delegate work to six local AI CLI agents with background jobs, session resumption, permission modes, and an automatically refreshed model catalog.",
   "author": {
     "name": "wangtao"

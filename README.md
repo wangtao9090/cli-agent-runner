@@ -6,9 +6,13 @@ CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to local 
 
 ## Installation
 
-The server currently targets macOS. Running it from source requires Python 3.11 or later. Install and sign in to the CLIs you plan to use. You can submit tasks even if the other CLIs are missing. The Antigravity executable is named `agy`.
+For any macOS host that can start a local stdio MCP server, use the locked, read-only package. It includes setup for Antigravity, CodeBuddy Code, WorkBuddy, and Doubao Work, plus a sample task you can use to check the connection. [Local MCP installation](https://github.com/wangtao9090/cli-agent-runner/blob/plugin-distribution/stdio/HOSTS.md)
 
-Run these commands from the repository root.
+### Ordinary server and Claude Desktop extension
+
+The ordinary server targets macOS and requires Python 3.11 or later. Install and sign in to the CLIs you plan to use. The Antigravity executable is named `agy`. The ordinary server defaults new tasks to `full` when the caller omits `mode`.
+
+Run these commands from the source repository root.
 
 ```bash
 python3.11 -m venv .venv

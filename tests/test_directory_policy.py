@@ -84,6 +84,20 @@ class DirectoryServerTests(unittest.IsolatedAsyncioTestCase):
     def select(self, *names):
         (self.state / "settings.json").write_text(json.dumps({"clis": names}))
 
+    def test_launcher_only_passes_the_selected_environment(self):
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb") as gate:
+            with os.fdopen(write_fd, "wb") as release:
+                release.write(b"1")
+            process = subprocess.run([
+                sys.executable, str(ROOT / "agent_job_io.py"), "--exec-after-record",
+                str(gate.fileno()), json.dumps(["PATH", "RUNNER_TEST_SETTING"]),
+                sys.executable, "-c",
+                "import os; print(os.environ['RUNNER_TEST_SETTING']); print('GH_TOKEN' in os.environ)",
+            ], env={"PATH": "/usr/bin:/bin", "RUNNER_TEST_SETTING": "kept", "GH_TOKEN": "synthetic-secret"},
+                pass_fds=(gate.fileno(),), check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(process.stdout.splitlines(), ["kept", "False"])
+
     async def with_server(self, body):
         async def run():
             params = StdioServerParameters(command=sys.executable,

@@ -1,6 +1,6 @@
-# CLI Agent Runner directory plugin
+# CLI Agent Runner read-only setup
 
-English | [简体中文](README.zh-CN.md) | [Privacy](PRIVACY.md)
+English | [简体中文](README.zh-CN.md) | [Local MCP installation](HOSTS.md) | [Privacy](PRIVACY.md)
 
 CLI Agent Runner delegates read-only tasks to Claude Code or Codex on your Mac. It gives the calling client a model catalog and a job ID for retrieving each result. When the selected CLI returns a session ID, you can ask a follow-up in the same working directory. Each CLI uses its own sign-in, available models, and usage limits.
 
@@ -24,6 +24,8 @@ codex plugin add cli-agent-runner@cli-agent-runner-local
 
 You can also use the current versioned tag to pin both installs. [GitHub installation guide](https://github.com/wangtao9090/cli-agent-runner/tree/plugin-distribution)
 
+For Antigravity, CodeBuddy Code, WorkBuddy, Doubao Work, and other macOS hosts that support a local MCP process, use the same read-only server over stdio. [Local MCP installation](HOSTS.md)
+
 ## Enable a local CLI
 
 The provider selection starts empty. Create or edit `~/.claude/cli-agent-runner-directory/settings.json` to list the exact CLIs you want to use, then restart the host.
@@ -32,7 +34,7 @@ The provider selection starts empty. Create or edit `~/.claude/cli-agent-runner-
 {"clis": ["codex"]}
 ```
 
-Use `"claude"` for Claude Code, or list both names. The selection applies to both hosts if they share the same directory edition state. You can also set `CLI_AGENT_RUNNER_DIRECTORY_CLIS` in the host environment to a comma-separated list. An explicit empty value disables all providers and overrides the file.
+Use `"claude"` for Claude Code, or list both names. Hosts share the selection when they use the same directory edition state. You can also set `CLI_AGENT_RUNNER_DIRECTORY_CLIS` in the host environment to a comma-separated list. An explicit empty value disables all providers and overrides the file.
 
 ## Try three workflows
 

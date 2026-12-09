@@ -1,4 +1,4 @@
-"""确认两套目录版插件和 MCPB 使用同一份依赖锁。"""
+"""确认目录版插件、通用 stdio 包和 MCPB 使用同一份依赖锁。"""
 from pathlib import Path
 import json
 import subprocess
@@ -15,28 +15,40 @@ VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["
 
 
 class DirectoryPackageTests(unittest.TestCase):
-    def test_both_plugins_package_the_locked_read_only_service(self):
+    def test_all_directory_packages_share_the_same_service(self):
         with tempfile.TemporaryDirectory(prefix="runner package ") as temp:
             output = Path(temp) / "plugins"
             subprocess.run(
                 [sys.executable, str(ROOT / "build-directory-plugins.py"), str(output)],
                 cwd=ROOT, check=True, capture_output=True, text=True,
             )
+            for client in ("claude", "codex", "stdio"):
+                with self.subTest(client=client):
+                    plugin = output / client
+                    for name in ("uv.lock", "pyproject.toml", "server.py", "LICENSE"):
+                        self.assertEqual((ROOT / name).read_bytes(), (plugin / name).read_bytes())
+                    for name in ("README.md", "README.zh-CN.md", "PRIVACY.md", "HOSTS.md", "HOSTS.zh-CN.md"):
+                        self.assertEqual((ROOT / "packaging" / name).read_bytes(), (plugin / name).read_bytes())
+
             for client, manifest_file, mcp_file in (
                 ("claude", ".claude-plugin/plugin.json", ".mcp.json"),
                 ("codex", "plugin.json", "mcp.json"),
             ):
                 with self.subTest(client=client):
                     plugin = output / client
-                    for name in ("uv.lock", "pyproject.toml", "server.py", "LICENSE"):
-                        self.assertEqual((ROOT / name).read_bytes(), (plugin / name).read_bytes())
-                    for name in ("README.md", "README.zh-CN.md", "PRIVACY.md"):
-                        self.assertEqual((ROOT / "packaging" / name).read_bytes(), (plugin / name).read_bytes())
                     manifest = json.loads((plugin / manifest_file).read_bytes())
                     self.assertEqual(manifest["version"], VERSION)
                     config = json.loads((plugin / mcp_file).read_bytes())["mcpServers"][NAME]
                     self.assertEqual(config["command"], "uv")
-                    self.assertIn("--locked", config["args"])
+                    if client == "claude":
+                        self.assertEqual(config["args"], [
+                            "run", "--directory", "${CLAUDE_PLUGIN_ROOT}",
+                            "--project", "${CLAUDE_PLUGIN_ROOT}", "--frozen", "--isolated",
+                            "--no-dev", "--no-build", "--no-config", "--no-python-downloads",
+                            "${CLAUDE_PLUGIN_ROOT}/server.py", "--directory-mode",
+                        ])
+                    else:
+                        self.assertIn("--locked", config["args"])
                     self.assertEqual(config["args"][-1], "--directory-mode")
             catalog = json.loads((output / ".agents/plugins/marketplace.json").read_bytes())
             self.assertEqual(catalog["plugins"][0]["source"]["path"], "./codex")
@@ -47,8 +59,11 @@ class DirectoryPackageTests(unittest.TestCase):
             ])
             claude_manifest = json.loads((output / "claude/.claude-plugin/plugin.json").read_bytes())
             icon = output / "claude" / claude_manifest["icon"]
+            self.assertEqual(icon, output / "claude/.claude-plugin/icon.png")
             self.assertEqual(icon.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
-            self.assertIn(f"plugins-v{VERSION}", (output / "README.md").read_text(encoding="utf-8"))
+            guide = (output / "README.md").read_text(encoding="utf-8")
+            self.assertIn(f"plugins-v{VERSION}", guide)
+            self.assertIn("stdio/HOSTS.md", guide)
 
     def test_mcpb_contains_the_lock_and_keeps_its_ordinary_entry_point(self):
         with tempfile.TemporaryDirectory(prefix="runner MCPB ") as temp:

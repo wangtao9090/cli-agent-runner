@@ -18,8 +18,10 @@ git_dir=$(git rev-parse --absolute-git-dir)
 if [[ ! -f "$package/.agents/plugins/marketplace.json" ||
       ! -f "$package/.claude-plugin/marketplace.json" ||
       ! -f "$package/claude/.claude-plugin/plugin.json" ||
-      ! -f "$package/codex/plugin.json" ]]; then
-  echo 'The plugin package is missing a marketplace or plugin manifest.' >&2
+      ! -f "$package/codex/plugin.json" ||
+      ! -f "$package/stdio/server.py" ||
+      ! -f "$package/stdio/uv.lock" ]]; then
+  echo 'The distribution is missing a marketplace, plugin manifest, or standalone server.' >&2
   exit 1
 fi
 

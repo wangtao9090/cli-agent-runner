@@ -7,7 +7,7 @@
 
 Keep published tags and their assets fixed. To update the package, build and publish a new version.
 
-## Publish the Claude Code and Codex plugins
+## Publish the directory plugins and standalone MCP server
 
 From a clean checkout of `main`, build and validate the directory packages in a fresh output directory.
 
@@ -19,4 +19,6 @@ claude plugin validate --profile directory --strict build/directory-review/claud
 
 Once the source is on GitHub, dispatch **Publish Directory Plugins** with `gh workflow run publish-plugins.yml --ref main`. It tests and builds both packages from the shared lock, then publishes the `plugin-distribution` branch and the `plugins-vX.Y.Z` tag together. Rerunning the same version with identical package contents succeeds without moving the tag. Change the project version before publishing different contents.
 
-Verify the new tag by following both install commands in the [published installation guide](https://github.com/wangtao9090/cli-agent-runner/tree/plugin-distribution). The plugin workflow does not run the GitHub Release or MCP Registry workflows.
+Verify the new tag by installing both plugins and starting the standalone `stdio/` package in a local MCP host. [Published installation guide](https://github.com/wangtao9090/cli-agent-runner/tree/plugin-distribution)
+
+This workflow publishes only the plugin distribution. The ordinary MCPB release and its MCP Registry listing follow the process above.

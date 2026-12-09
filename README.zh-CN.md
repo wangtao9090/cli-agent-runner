@@ -6,9 +6,13 @@ CLI Agent Runner 是一个 stdio MCP 服务。它把任务书派给本机的 Cod
 
 ## 安装
 
-当前面向 macOS，源码运行需要 Python 3.11 或更新版本。按需安装并登录要使用的 CLI，其他 CLI 不影响派发。Antigravity 的命令名是 `agy`。
+任何能在 macOS 上启动本地 stdio MCP 的宿主都可以按通用说明接入锁定依赖的只读包。说明包含 Antigravity、CodeBuddy Code、WorkBuddy、豆包 Work 的配置方式，以及用于验证连接的样例任务。 [通用 MCP 安装](https://github.com/wangtao9090/cli-agent-runner/blob/plugin-distribution/stdio/HOSTS.zh-CN.md)
 
-在 CLI Agent Runner 仓库根目录运行：
+### 普通服务和 Claude 桌面端扩展
+
+普通版面向 macOS，需要 Python 3.11 或更高版本。按需安装并登录要使用的 CLI。Antigravity 的命令名是 `agy`。普通版在新任务省略 `mode` 时默认使用 `full`。
+
+在源码仓库根目录运行。
 
 ```bash
 python3.11 -m venv .venv

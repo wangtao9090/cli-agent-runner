@@ -14,6 +14,7 @@ PACKAGING = ROOT / "packaging"
 PLUGIN_NAME = "cli-agent-runner"
 MARKETPLACE_NAME = "cli-agent-runner-local"
 REPOSITORY = "wangtao9090/cli-agent-runner"
+GUIDES = ("README.md", "README.zh-CN.md", "PRIVACY.md", "HOSTS.md", "HOSTS.zh-CN.md")
 
 
 def write_json(path: Path, data: dict) -> None:
@@ -47,6 +48,16 @@ codex plugin add {PLUGIN_NAME}@{MARKETPLACE_NAME}
 ```
 
 [Setup and examples](codex/README.md) · [Privacy](codex/PRIVACY.md)
+
+## Other local MCP hosts
+
+Clone this version and point your host at the `stdio/` directory.
+
+```sh
+git clone --branch {tag} --depth 1 https://github.com/{REPOSITORY}.git cli-agent-runner-mcp
+```
+
+[Host setup](stdio/HOSTS.md) · [其他宿主安装说明](stdio/HOSTS.zh-CN.md)
 """, encoding="utf-8")
 
 
@@ -57,14 +68,17 @@ def build(destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".directory-plugins-", dir=destination.parent) as temp:
         package = Path(temp) / "plugins"
+        for client in ("claude", "codex", "stdio"):
+            target = package / client
+            stage_server(target)
+            for name in GUIDES:
+                shutil.copy2(PACKAGING / name, target / name)
+
         for client, manifest_path, mcp_path in (
             ("claude", ".claude-plugin/plugin.json", ".mcp.json"),
             ("codex", "plugin.json", "mcp.json"),
         ):
             target = package / client
-            stage_server(target)
-            for name in ("README.md", "README.zh-CN.md", "PRIVACY.md"):
-                shutil.copy2(PACKAGING / name, target / name)
             shutil.copy2(PACKAGING / client / mcp_path, target / mcp_path)
             template = PACKAGING / client / manifest_path
             metadata = json.loads(template.read_text(encoding="utf-8"))
@@ -72,7 +86,7 @@ def build(destination: Path) -> None:
             manifest.parent.mkdir(parents=True, exist_ok=True)
             write_json(manifest, {**metadata, "version": version})
 
-        shutil.copy2(PACKAGING / "claude" / "icon.png", package / "claude" / "icon.png")
+        shutil.copy2(PACKAGING / "claude" / "icon.png", package / "claude" / ".claude-plugin" / "icon.png")
         claude_catalog = package / ".claude-plugin"
         claude_catalog.mkdir()
         write_json(claude_catalog / "marketplace.json", {

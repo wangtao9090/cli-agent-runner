@@ -1,6 +1,6 @@
-# CLI Agent Runner 目录版插件
+# CLI Agent Runner 只读版设置
 
-[English](README.md) | 简体中文 | [隐私说明](PRIVACY.md#简体中文)
+[English](README.md) | 简体中文 | [通用 MCP 安装](HOSTS.zh-CN.md) | [隐私说明](PRIVACY.md#简体中文)
 
 CLI Agent Runner 向你在 Mac 上启用的 Claude Code 或 Codex 派发只读任务。调用方可以查询模型清单，再按任务号取回结果。所选 CLI 返回会话号时，你可以在原工作目录继续提问。各 CLI 独立使用自己的登录状态、可用模型和配额。
 
@@ -24,6 +24,8 @@ codex plugin add cli-agent-runner@cli-agent-runner-local
 
 也可以使用当前版本的标签锁定安装来源。[GitHub 安装说明](https://github.com/wangtao9090/cli-agent-runner/tree/plugin-distribution)
 
+Antigravity、CodeBuddy Code、WorkBuddy、豆包 Work 等能启动本地 MCP 的 macOS 宿主，可以通过 stdio 接入同一个只读服务。 [通用 MCP 安装](HOSTS.zh-CN.md)
+
 ## 启用本机 CLI
 
 默认没有启用任何 CLI。创建或编辑 `~/.claude/cli-agent-runner-directory/settings.json`，填写要启用的 CLI，然后重启宿主。
@@ -32,7 +34,7 @@ codex plugin add cli-agent-runner@cli-agent-runner-local
 {"clis": ["codex"]}
 ```
 
-用 `"claude"` 启用 Claude Code，也可以同时填写两个名称。使用同一份目录版数据时，两种宿主共享这项设置。也可以在宿主环境中设置以逗号分隔的 `CLI_AGENT_RUNNER_DIRECTORY_CLIS`。显式设置为空会覆盖配置文件并禁用所有 CLI。
+用 `"claude"` 启用 Claude Code，也可以同时填写两个名称。使用同一份目录版数据时，各宿主共享这项设置。也可以在宿主环境中设置以逗号分隔的 `CLI_AGENT_RUNNER_DIRECTORY_CLIS`。显式设置为空会覆盖配置文件并禁用所有 CLI。
 
 ## 三个可复现示例
 
