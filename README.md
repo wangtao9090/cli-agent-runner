@@ -22,9 +22,21 @@ When upgrading from `ai-crew` 0.6.x, rename the existing server registration in 
 
 Reuse your data directory across an upgrade to keep existing job IDs and sessions. You can resume with the original CLI, session ID, and effective working directory.
 
-For Claude Desktop, install [`cli-agent-runner-0.8.0.mcpb`](dist/cli-agent-runner-0.8.0.mcpb). If you have the `ai-crew` extension installed, disable it before installing the new one. The bundle includes the entry point and the Python dependencies that uv installs.
+For Claude Desktop, install [`cli-agent-runner-0.8.1.mcpb`](dist/cli-agent-runner-0.8.1.mcpb). If you have the `ai-crew` extension installed, disable it before installing the new one. The bundle includes the server and its dependency declaration. Install `uv` before opening it so the extension can start the server and resolve its Python dependencies.
 
 Run `bash build-mcpb.sh` to rebuild the package and `.venv/bin/python -m unittest discover -s tests -v` to run the offline tests.
+
+## Try the offline demo
+
+From a source checkout after installing the requirements above, run:
+
+```bash
+.venv/bin/python examples/offline_demo.py
+```
+
+The demo starts the real MCP server with a simulated Codex CLI and temporary data. It lists a model, dispatches a read-only background job, retrieves the result by job ID, then sends a follow-up using the returned session ID. The demo uses no model account or API key.
+
+For a real run, install and sign in to the CLI you want to use, then try the read-only example below. [Demo source](https://github.com/wangtao9090/cli-agent-runner/tree/main/examples)
 
 ## Running and retrieving jobs
 
@@ -104,3 +116,7 @@ The server expands `~` in custom data paths and uses the same resolved path for 
 To migrate the default directory, stop the MCP server in each client, back up the old directory, and rename it to `~/.claude/cli-agent-runner` when the destination does not exist. If any retained job worktree or session working directory is inside the old directory, keep that path and configure it with `CLI_AGENT_RUNNER_DATA_DIR` to preserve the working directory.
 
 Claude Code and Codex each run their own MCP server process. If both use the same data directory, they share job records, registered sessions, and the model catalog cache.
+
+## License
+
+[MIT](LICENSE).

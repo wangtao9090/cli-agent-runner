@@ -2,8 +2,8 @@
   "manifest_version": "0.4",
   "name": "cli-agent-runner",
   "display_name": "CLI Agent Runner",
-  "version": "0.8.0",
-  "description": "统一派发六种本机 CLI 子代理，支持后台任务、续聊、权限档位和自动更新的模型目录。",
+  "version": "0.8.1",
+  "description": "Delegate work to six local AI CLI agents with background jobs, session resumption, permission modes, and an automatically refreshed model catalog.",
   "author": {
     "name": "wangtao"
   },
@@ -31,11 +31,11 @@
   "tools": [
     {
       "name": "agent",
-      "description": "派发本机 CLI 子代理，支持后台任务、查询、取消、续聊与工作树。新任务默认 full。"
+      "description": "Dispatch local CLI agents, check or cancel jobs, resume sessions, and use Git worktrees. New jobs default to full permissions."
     },
     {
       "name": "agent_models",
-      "description": "查询或手动刷新模型和推理强度目录。"
+      "description": "List cached models and reasoning effort levels, or refresh the catalog."
     }
   ],
   "keywords": [

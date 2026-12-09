@@ -22,9 +22,21 @@ codex mcp add cli-agent-runner -- "$repo/.venv/bin/python" "$repo/server.py"
 
 升级时沿用同一个数据目录，即可用原任务号查询任务，并用原 CLI、会话号和有效工作目录续聊。
 
-Claude 桌面端可安装 [`cli-agent-runner-0.8.0.mcpb`](dist/cli-agent-runner-0.8.0.mcpb)。已安装 `ai-crew` 扩展时，先停用旧扩展，再安装新版。扩展使用 uv 管理 Python 依赖，入口和依赖声明包含在包内。
+Claude 桌面端可安装 [`cli-agent-runner-0.8.1.mcpb`](dist/cli-agent-runner-0.8.1.mcpb)。已安装 `ai-crew` 扩展时，先停用旧扩展，再安装新版。包内包含 MCP 服务和依赖声明。安装扩展前请先装好 `uv`，扩展会用它启动服务并安装 Python 依赖。
 
 用 `bash build-mcpb.sh` 重新打包。用 `.venv/bin/python -m unittest discover -s tests -v` 运行离线测试。
+
+## 试运行离线演示
+
+按上面的源码安装步骤装好依赖后，在仓库根目录运行：
+
+```bash
+.venv/bin/python examples/offline_demo.py
+```
+
+演示启动真实的 MCP 服务，并使用模拟 Codex CLI 和临时数据。它先查询模型，再派发只读后台任务，按任务号取回结果，最后用返回的会话号续聊。演示无需模型账号或 API 密钥。
+
+要试真实任务，先安装并登录所选 CLI，再运行下方的只读示例。 [演示源码](https://github.com/wangtao9090/cli-agent-runner/tree/main/examples)
 
 ## 派发与取回任务
 
@@ -104,3 +116,7 @@ CLI 返回真实会话号时，可用相同 `cli`、返回的有效 `cwd`、`ses
 迁移默认目录前，先停止各客户端的 MCP 服务并备份旧目录。确认目标目录不存在后，将旧目录改名为 `~/.claude/cli-agent-runner`。如果旧目录内仍有要保留的任务工作树或会话工作目录，请保留原路径，通过 `CLI_AGENT_RUNNER_DATA_DIR` 指定该路径，以便继续使用原工作目录。
 
 Claude Code 与 Codex 的 MCP 服务各自运行。两边使用同一数据目录时，共享任务记录、会话登记和模型目录缓存。
+
+## 许可证
+
+[MIT](LICENSE)。
