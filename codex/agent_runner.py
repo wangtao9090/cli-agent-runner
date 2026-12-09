@@ -376,7 +376,7 @@ def _finish(directory, job, result, redactor):
 
 def run_job(directory):
     os.umask(0o077)
-    redactor = Redactor(dict(os.environ))
+    redactor = Redactor.for_runner()
     policy = directory_policy()
     if policy and directory != job_dir(directory.name):
         raise ValueError("非法的目录版任务路径")
@@ -488,9 +488,8 @@ def _signal_supervisor(directory, sig):
     if not matches(record, core._process_table()) or record["pgid"] in core._caller_groups():
         return False
     try:
-        command = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(record["pid"])],
-                                 capture_output=True, text=True, errors="replace", timeout=3,
-                                 env={**os.environ, "LC_ALL": "en_US.UTF-8"})
+        command = core._ps("-ww", "-o", "command=", "-p", str(record["pid"]),
+                           locale="en_US.UTF-8", timeout=3)
         flags = f" {DIRECTORY_FLAG}" if directory_policy() else ""
         suffix = f"{Path(__file__).resolve()}{flags} --run-job {directory}"
         if command.stdout.rstrip().endswith(suffix) and matches(record, core._process_table()):
@@ -531,7 +530,7 @@ def cancel_job(job_id):
                 for tmp in directory.glob("attempt-*/tmp"):
                     shutil.rmtree(tmp, ignore_errors=True)
                 _finish(directory, status["job"], {"state": "cancelled", "exit_code": None,
-                        "error": "监督进程已退出，已按记录清理可核验的进程"}, Redactor(dict(os.environ)))
+                        "error": "监督进程已退出，已按记录清理可核验的进程"}, Redactor.for_runner())
     return job_status(job_id)
 
 

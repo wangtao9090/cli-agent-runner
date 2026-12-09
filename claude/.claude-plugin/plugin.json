@@ -7,7 +7,7 @@
   },
   "license": "MIT",
   "repository": "https://github.com/wangtao9090/cli-agent-runner",
-  "icon": "./icon.png",
+  "icon": "./.claude-plugin/icon.png",
   "documentationUrl": "https://github.com/wangtao9090/cli-agent-runner/blob/plugin-distribution/claude/README.md",
   "supportUrl": "https://github.com/wangtao9090/cli-agent-runner/issues",
   "privacyPolicyUrl": "https://github.com/wangtao9090/cli-agent-runner/blob/main/packaging/PRIVACY.md",
@@ -17,7 +17,6 @@
   "network": {
     "hosts": [
       "github.com",
-      "release-assets.githubusercontent.com",
       "pypi.org",
       "files.pythonhosted.org",
       "api.anthropic.com",
@@ -29,5 +28,5 @@
       "api.openai.com"
     ]
   },
-  "version": "0.8.1"
+  "version": "0.8.2"
 }

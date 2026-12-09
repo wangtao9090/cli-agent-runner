@@ -8,7 +8,7 @@ CLI Agent Runner starts a local MCP process and delegates only to the native CLI
 
 For a delegated task, the runner passes the task prompt, working directory, model options, and any selected session ID to the chosen CLI. The CLI can read context allowed by its tools and send the prompt and relevant context to its model service. The caller receives tool results in its own session. The model provider and host govern their own processing, logs, retention, and account controls. Use project files and prompts that you are permitted to share with those services. [Anthropic privacy policy](https://www.anthropic.com/legal/privacy) · [OpenAI privacy policy](https://openai.com/policies/privacy-policy/)
 
-Sign in directly in the native CLI. The runner leaves authentication and credential storage to the native CLI and filters provider API keys, tokens, and proxy variables from the environment it passes to delegated CLIs.
+Sign in directly in the native CLI. Each enabled CLI manages its own saved sign-in and authenticates directly with its provider. The runner does not open provider credential files, read secrets from the system keychain, or receive the CLI's sign-in tokens. It filters provider API keys, tokens, and proxy variables from the environment it passes to delegated CLIs.
 
 ## Network
 
@@ -16,11 +16,11 @@ Sign in directly in the native CLI. The runner leaves authentication and credent
 | --- | --- |
 | Install or update the public plugin repository | `github.com` |
 | Fetch the locked Python dependencies when absent locally | `pypi.org`, `files.pythonhosted.org` |
-| Download a compatible Python interpreter if uv manages it | `github.com`, `release-assets.githubusercontent.com` |
+| Download a compatible Python interpreter when uv manages it in Codex or a standalone host | `github.com`, `release-assets.githubusercontent.com` |
 | Claude Code model traffic and native sign-in | `api.anthropic.com`, `claude.ai`, `claude.com`, `platform.claude.com` |
 | Codex model traffic and native sign-in | `chatgpt.com`, `auth.openai.com`, `api.openai.com` |
 
-Native CLIs and the calling host manage their own connections. The manifest's network list describes expected destinations for this package. It does not grant permissions or act as a firewall. [Claude Code network requirements](https://code.claude.com/docs/en/network-config) · [Codex network requirements](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps) · [uv package indexes](https://docs.astral.sh/uv/configuration/indexes/)
+The Claude Code plugin requires a compatible Python interpreter to already be installed. Its launcher disables automatic Python downloads and uses the dependencies recorded in the bundled lockfile. Native CLIs and the calling host manage their own connections. The Claude manifest lists expected destinations for that package. [Claude Code network requirements](https://code.claude.com/docs/en/network-config) · [Codex network requirements](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps) · [uv package indexes](https://docs.astral.sh/uv/configuration/indexes/)
 
 ## Local storage and cleanup
 
@@ -38,11 +38,11 @@ CLI Agent Runner 在本机运行 MCP，并仅向用户启用的原生 CLI 派发
 
 派发时，插件把任务提示、工作目录、模型选项及选定的会话号传给对应 CLI。CLI 可以读取自身工具允许访问的上下文，并将任务及相关内容发给自己的模型服务。调用方也会在自己的会话中收到工具结果。宿主和模型服务各自决定这些数据如何处理、记录和保留。请使用你有权交给相应服务处理的工作目录及任务内容。[Anthropic 隐私政策](https://www.anthropic.com/legal/privacy) · [OpenAI 隐私政策](https://openai.com/policies/privacy-policy/)
 
-请在原生 CLI 内直接登录。登录凭据由相应 CLI 管理。插件向子 CLI 传递环境变量时会过滤服务商 API 密钥、令牌和代理变量。
+请在原生 CLI 内直接登录。每个已启用的 CLI 管理自己的登录状态，并直接向对应服务商认证。Runner 不打开服务商的凭据文件、不从系统钥匙串读取机密，也不接收 CLI 登录令牌。向子 CLI 传递环境变量时，会过滤服务商 API 密钥、令牌和代理变量。
 
 ### 网络访问
 
-GitHub 用于安装或更新插件。首次运行时，uv 可能从 PyPI 下载锁定的 Python 依赖，或在需要时通过 GitHub 下载受 uv 管理的 Python。Claude Code 和 Codex 分别使用自己的登录和模型服务。上方表格列出典型域名。清单中的网络声明用于披露连接，不会授予网络权限或执行域名封锁。[Claude Code 网络要求](https://code.claude.com/docs/en/network-config) · [Codex 网络要求](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)
+GitHub 用于安装或更新插件。首次运行时，uv 可能从 PyPI 下载锁定的 Python 依赖。Claude Code 插件要求预装兼容的 Python，启动器禁用自动下载解释器。在 Codex 或其他独立宿主中，受 uv 管理的 Python 可以按需通过 GitHub 下载。模型服务由各 CLI 原生连接。上方表格列出典型域名，Claude 清单披露该插件预计访问的目的地。[Claude Code 网络要求](https://code.claude.com/docs/en/network-config) · [Codex 网络要求](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)
 
 ### 本地保存与清理
 

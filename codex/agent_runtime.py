@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+from cli_env import normalized_path
+
 _STATUS_RE = re.compile(r"^STATUS:[ \t]*(\S.*)$", re.MULTILINE)
 
 _TERM_GRACE_SEC = 5     # SIGTERM 之后最多等多久再 SIGKILL
@@ -149,15 +151,18 @@ class _Proc(NamedTuple):
     lstart: str
 
 
+def _ps(*args: str, locale: str = "C", timeout: int = 10) -> subprocess.CompletedProcess:
+    return subprocess.run(["ps", *args], capture_output=True, encoding="utf-8", errors="replace",
+                          timeout=timeout, env={"PATH": normalized_path(), "LC_ALL": locale})
+
+
 def _process_table() -> dict[int, _Proc] | None:
     """拍一次进程表：{进程号: (父进程号, 进程组号, 启动时间)}。拍不到返回 None。
 
     只读进程号和启动时间、不读命令行，固定 C 区域，输出格式稳定。
     """
     try:
-        result = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,lstart="], capture_output=True,
-                                encoding="utf-8", errors="replace", timeout=10,
-                                env={**os.environ, "LC_ALL": "C"})
+        result = _ps("-A", "-o", "pid=,ppid=,pgid=,lstart=")
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:

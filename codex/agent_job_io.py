@@ -50,6 +50,12 @@ class Redactor:
     def __init__(self, env: dict[str, str]):
         self.values = sorted({v for k, v in env.items() if v and _CREDENTIAL.search(k)}, key=len, reverse=True)
 
+    @classmethod
+    def for_runner(cls) -> Redactor:
+        if cli_env.directory_policy() is not None:
+            return cls({})
+        return cls({key: os.environ[key] for key in os.environ if _CREDENTIAL.search(key)})
+
     def text(self, text: str) -> str:
         for secret in self.values:
             text = text.replace(secret, "[已隐藏]")
@@ -231,7 +237,11 @@ def execute(directory, attempt_dir, spec, request, stop_state, protected):
         gate_read, gate_write = os.pipe()
         gate_reader = stack.enter_context(os.fdopen(gate_read, "rb"))
         gate_writer = stack.enter_context(os.fdopen(gate_write, "wb"))
-        command = [sys.executable, str(Path(__file__).resolve()), "--exec-after-record", str(gate_read), *argv]
+        # 启动器只按已筛选的键取值，避免把解释器启动后环境中的额外变量交给 CLI。
+        command = [
+            sys.executable, str(Path(__file__).resolve()), "--exec-after-record",
+            str(gate_read), json.dumps(list(env)), *argv,
+        ]
         proc = subprocess.Popen(command, cwd=request.cwd, env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(gate_read,),
                                 start_new_session=True)
@@ -272,9 +282,11 @@ def execute(directory, attempt_dir, spec, request, stop_state, protected):
         return proc.returncode, state or stop_state()
 
 
-if __name__ == "__main__" and len(sys.argv) >= 4 and sys.argv[1] == "--exec-after-record":
+if __name__ == "__main__" and len(sys.argv) >= 5 and sys.argv[1] == "--exec-after-record":
     with os.fdopen(int(sys.argv[2]), "rb") as gate:
         authorized = gate.read(1) == b"1"
     if authorized:
-        os.execvpe(sys.argv[3], sys.argv[3:], os.environ)
+        env_names = json.loads(sys.argv[3])
+        launch_env = {name: os.environ[name] for name in env_names if name in os.environ}
+        os.execvpe(sys.argv[4], sys.argv[4:], launch_env)
     sys.exit(1)
