@@ -1,7 +1,5 @@
 # CLI Agent Runner
 
-English | [简体中文](README.zh-CN.md)
-
 CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to local instances of Codex, Copilot, Antigravity, Doubao, Claude Code, or CodeBuddy. The caller chooses the CLI, model, and reasoning effort, then decides how to verify and use the result.
 
 ## Installation

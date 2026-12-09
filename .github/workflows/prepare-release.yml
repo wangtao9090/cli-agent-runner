@@ -132,7 +132,6 @@ jobs:
 
           - **Claude Desktop:** Install \`$ARCHIVE\` using the MCPB extension installer. The extension uses \`uv\` to start.
           - **Claude Code and Codex:** Follow the [source installation guide](https://github.com/$GH_REPO/blob/$TAG/README.md).
-          - **简体中文：** [查看安装和离线演示说明](https://github.com/$GH_REPO/blob/$TAG/README.zh-CN.md)。
 
           Compare the bundle's SHA-256 with \`SHA256SUMS\` before installing. 安装前可用 \`SHA256SUMS\` 核对文件。
           NOTES

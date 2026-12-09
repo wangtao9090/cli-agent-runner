@@ -25,9 +25,10 @@ class DirectoryPackageTests(unittest.TestCase):
             for client in ("claude", "codex", "stdio"):
                 with self.subTest(client=client):
                     plugin = output / client
+                    self.assertFalse((plugin / "README.zh-CN.md").exists())
                     for name in ("uv.lock", "pyproject.toml", "server.py", "LICENSE"):
                         self.assertEqual((ROOT / name).read_bytes(), (plugin / name).read_bytes())
-                    for name in ("README.md", "README.zh-CN.md", "PRIVACY.md", "HOSTS.md", "HOSTS.zh-CN.md"):
+                    for name in ("README.md", "PRIVACY.md", "HOSTS.md", "HOSTS.zh-CN.md"):
                         self.assertEqual((ROOT / "packaging" / name).read_bytes(), (plugin / name).read_bytes())
 
             for client, manifest_file, mcp_file in (
@@ -73,6 +74,8 @@ class DirectoryPackageTests(unittest.TestCase):
             )
             with ZipFile(Path(temp) / f"{NAME}-{VERSION}.mcpb") as archive:
                 self.assertEqual(archive.read("uv.lock"), (ROOT / "uv.lock").read_bytes())
+                self.assertEqual(archive.read("README.md"), (ROOT / "README.md").read_bytes())
+                self.assertNotIn("README.zh-CN.md", archive.namelist())
                 setup = json.loads(archive.read("manifest.json"))["server"]["mcp_config"]
                 self.assertIn("--locked", setup["args"])
                 self.assertNotIn("--directory-mode", setup["args"])

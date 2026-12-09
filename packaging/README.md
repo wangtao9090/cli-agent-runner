@@ -1,6 +1,6 @@
 # CLI Agent Runner read-only setup
 
-English | [简体中文](README.zh-CN.md) | [Local MCP installation](HOSTS.md) | [Privacy](PRIVACY.md)
+[Local MCP installation](HOSTS.md) | [Privacy](PRIVACY.md)
 
 CLI Agent Runner delegates read-only tasks to Claude Code or Codex on your Mac. It gives the calling client a model catalog and a job ID for retrieving each result. When the selected CLI returns a session ID, you can ask a follow-up in the same working directory. Each CLI uses its own sign-in, available models, and usage limits.
 

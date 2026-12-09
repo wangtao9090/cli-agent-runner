@@ -35,7 +35,7 @@ mkdir "$package_dir"
 
 python3 stage_mcp_server.py "$package_dir"
 cp mcpb/manifest.json "$package_dir/manifest.json"
-cp README.md README.zh-CN.md "$package_dir/"
+cp README.md "$package_dir/"
 
 archive="$build_stage/$archive_name"
 (cd "$package_dir" && zip -qr "$archive" .)

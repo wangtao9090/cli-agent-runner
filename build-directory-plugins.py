@@ -14,7 +14,7 @@ PACKAGING = ROOT / "packaging"
 PLUGIN_NAME = "cli-agent-runner"
 MARKETPLACE_NAME = "cli-agent-runner-local"
 REPOSITORY = "wangtao9090/cli-agent-runner"
-GUIDES = ("README.md", "README.zh-CN.md", "PRIVACY.md", "HOSTS.md", "HOSTS.zh-CN.md")
+GUIDES = ("README.md", "PRIVACY.md", "HOSTS.md", "HOSTS.zh-CN.md")
 
 
 def write_json(path: Path, data: dict) -> None:
@@ -25,7 +25,7 @@ def write_install_guide(package: Path, version: str) -> None:
     tag = f"plugins-v{version}"
     (package / "README.md").write_text(f"""# CLI Agent Runner plugins
 
-Version `{version}` · [中文安装说明](claude/README.zh-CN.md) · [Source](https://github.com/{REPOSITORY})
+Version `{version}` · [Source](https://github.com/{REPOSITORY})
 
 These plugins run on macOS and require `uv` and Python 3.11 or later.
 They dispatch read-only tasks to the local CLIs you enable.
@@ -57,7 +57,7 @@ Clone this version and point your host at the `stdio/` directory.
 git clone --branch {tag} --depth 1 https://github.com/{REPOSITORY}.git cli-agent-runner-mcp
 ```
 
-[Host setup](stdio/HOSTS.md) · [其他宿主安装说明](stdio/HOSTS.zh-CN.md)
+[Host setup](stdio/HOSTS.md)
 """, encoding="utf-8")
 
 
