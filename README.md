@@ -20,7 +20,7 @@ codex mcp add cli-agent-runner -- "$repo/.venv/bin/python" "$repo/server.py"
 
 沿用同一个 `AI_CREW_DATA_DIR`（默认 `~/.claude/ai-crew`）时，可用原任务号继续查询任务，也可用原 CLI、会话号和有效工作目录续聊。
 
-Claude 桌面端可安装 `dist/cli-agent-runner-0.7.0.mcpb`。已安装 `ai-crew` 扩展时，先停用旧扩展，再安装新版。扩展使用 uv 管理 Python 依赖，入口和依赖声明包含在包内。
+Claude 桌面端可安装 `dist/cli-agent-runner-0.7.1.mcpb`。已安装 `ai-crew` 扩展时，先停用旧扩展，再安装新版。扩展使用 uv 管理 Python 依赖，入口和依赖声明包含在包内。
 
 用 `bash build-mcpb.sh` 重新打包。用 `.venv/bin/python -m unittest discover -s tests -v` 运行离线测试。
 

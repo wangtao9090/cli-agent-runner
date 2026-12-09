@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "cli-agent-runner",
   "display_name": "CLI Agent Runner",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "统一派发六种本机 CLI 子代理，支持后台任务、续聊、权限档位和自动更新的模型目录。",
   "author": {
     "name": "wangtao"
@@ -10,7 +10,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/wangtao9090/ai-crew.git"
+    "url": "https://github.com/wangtao9090/cli-agent-runner.git"
   },
   "server": {
     "type": "uv",
