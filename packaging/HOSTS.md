@@ -71,7 +71,21 @@ Open the connector manager and select **自定义连接器** (Custom Connector).
 
 ### Doubao Work desktop
 
-In the desktop app, switch to **豆包 Work** and open **插件·技能·伙伴 → 插件 → 添加 → 新建自定义连接器**. Choose **STDIO** and enter the command and arguments above. This path is documented by a third party for another local server. A live run of this package in Doubao Work remains unverified. The Doubao app plugin marketplace requires a remote HTTP or SSE server. [Desktop setup example](https://aoqi360.com/guides/doubao-work-mcp/) · [Doubao marketplace requirements](https://open.doubao.com/apps-plugin/docs/release/package-and-submit)
+In the desktop app, switch to **豆包 Work** and open **插件 · 技能 → 插件 → 添加 → 新建自定义连接器**. Choose **STDIO** and use the absolute `uv` command. Add each line below in its own argument field. Replace the paths with the directory from the pinned clone and enter them without quotes.
+
+```text
+run
+--directory
+/absolute/path/to/stdio
+--project
+/absolute/path/to/stdio
+--frozen
+--no-config
+/absolute/path/to/stdio/server.py
+--directory-mode
+```
+
+Doubao Work 2.38.20 set a different `UV_DEFAULT_INDEX` in our test. The `--locked` launcher reported that the lockfile needed an update. The arguments above used the published lock successfully in the desktop startup test. If the app cannot find Python, set `UV_PYTHON` in the connector to the absolute path of an installed Python 3.11 or later. The Doubao app plugin marketplace requires a remote HTTP or SSE server. [Doubao marketplace requirements](https://open.doubao.com/apps-plugin/docs/release/package-and-submit)
 
 ## Check that it works
 

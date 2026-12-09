@@ -6,7 +6,7 @@ CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to local 
 
 ## Installation
 
-For any macOS host that can start a local stdio MCP server, use the locked, read-only package. It includes setup for Antigravity, CodeBuddy Code, WorkBuddy, and Doubao Work, plus a sample task you can use to check the connection. [Local MCP installation](https://github.com/wangtao9090/cli-agent-runner/blob/plugin-distribution/stdio/HOSTS.md)
+For any macOS host that can start a local stdio MCP server, use the locked, read-only package. It includes setup for Antigravity, CodeBuddy Code, WorkBuddy, and Doubao Work, plus a sample task you can use to check the connection. [Local MCP installation](https://github.com/wangtao9090/cli-agent-runner/blob/main/packaging/HOSTS.md)
 
 ### Ordinary server and Claude Desktop extension
 

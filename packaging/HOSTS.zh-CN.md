@@ -71,7 +71,21 @@ codebuddy mcp list
 
 ### 豆包 Work 桌面端
 
-在电脑版豆包切换到 **豆包 Work**，进入 **插件·技能·伙伴 → 插件 → 添加 → 新建自定义连接器**。选择 **STDIO**，填入上面的命令和参数。这一路径有其他本地 MCP 的第三方接入记录，本包仍待实机验收。豆包应用插件市场接入则要求远程 HTTP 或 SSE 服务。 [桌面接入示例](https://aoqi360.com/guides/doubao-work-mcp/) · [豆包应用插件市场要求](https://open.doubao.com/apps-plugin/docs/release/package-and-submit)
+在电脑版豆包切换到 **豆包 Work**，进入 **插件 · 技能 → 插件 → 添加 → 新建自定义连接器**。选择 **STDIO**，命令填上面得到的 `uv` 绝对路径。下面每一行填到单独的参数框。把路径换成固定版本检出中的服务目录，路径无需加引号。
+
+```text
+run
+--directory
+/absolute/path/to/stdio
+--project
+/absolute/path/to/stdio
+--frozen
+--no-config
+/absolute/path/to/stdio/server.py
+--directory-mode
+```
+
+实测豆包 Work 2.38.20 会传入不同的 `UV_DEFAULT_INDEX`，使 `--locked` 提示锁文件需要更新。上述参数已在桌面启动验收中成功使用发布包的锁文件。如果宿主找不到 Python，可以在连接器环境变量中把 `UV_PYTHON` 设为本机 Python 3.11 或以上的绝对路径。豆包应用插件市场接入要求远程 HTTP 或 SSE 服务。 [豆包应用插件市场要求](https://open.doubao.com/apps-plugin/docs/release/package-and-submit)
 
 ## 验收接入
 

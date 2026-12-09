@@ -6,7 +6,7 @@ CLI Agent Runner 是一个 stdio MCP 服务。它把任务书派给本机的 Cod
 
 ## 安装
 
-任何能在 macOS 上启动本地 stdio MCP 的宿主都可以按通用说明接入锁定依赖的只读包。说明包含 Antigravity、CodeBuddy Code、WorkBuddy、豆包 Work 的配置方式，以及用于验证连接的样例任务。 [通用 MCP 安装](https://github.com/wangtao9090/cli-agent-runner/blob/plugin-distribution/stdio/HOSTS.zh-CN.md)
+任何能在 macOS 上启动本地 stdio MCP 的宿主都可以按通用说明接入锁定依赖的只读包。说明包含 Antigravity、CodeBuddy Code、WorkBuddy、豆包 Work 的配置方式，以及用于验证连接的样例任务。 [通用 MCP 安装](https://github.com/wangtao9090/cli-agent-runner/blob/main/packaging/HOSTS.zh-CN.md)
 
 ### 普通服务和 Claude 桌面端扩展
 
