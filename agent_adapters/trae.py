@@ -1,0 +1,54 @@
+"""TRAE CLI 2.0 的非交互只读派发。"""
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+from agent_types import AdapterError, CliResult, LaunchSpec, Request
+from cli_env import provider_env_keys
+
+from . import codex
+from .common import executable, validate
+
+display_name = "TRAE CLI"
+
+
+def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
+    validate(request)
+    if request.mode != "read":
+        raise AdapterError("TRAE CLI 目前仅支持 read；写入权限还未实测")
+    argv = [executable("traecli", "TRAE_BIN"), "exec"]
+    if request.session is not None:
+        argv.append("resume")
+    # 禁用项目级配置与扩展，避免子目录继承已保存的父项目目录信任。
+    projects = ", ".join(
+        f'{json.dumps(str(path), ensure_ascii=False)} = {{ trust_level = "untrusted" }}'
+        for path in (request.cwd, *request.cwd.parents)
+    )
+    argv += [
+        "--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
+        "-c", 'approval_policy="never"', "-c", 'default_permissions=":read-only"',
+        "-c", 'sandbox_mode="read-only"', "-c", "projects={" + projects + "}",
+        "-c", "mcp_servers={}", "--disable", "hooks", "--disable", "plugins",
+    ]
+    if request.session is None:
+        argv += ["--sandbox", "read-only", "--color", "never"]
+    if request.model is not None:
+        argv += ["-c", f"model={json.dumps(request.model, ensure_ascii=False)}"]
+    if request.effort is not None:
+        argv += ["-c", f"model_reasoning_effort={json.dumps(request.effort)}"]
+    if request.session is not None:
+        argv.append(request.session)
+    argv.append("-")
+    return LaunchSpec(argv, request.prompt.encode("utf-8"), provider_env_keys("trae"), {"NO_COLOR": "1"})
+
+
+def parse_result(job_dir: Path, exit_code: int) -> CliResult:
+    # 2.0 使用同一套 thread / turn / item JSONL 事件。
+    result = codex.parse_result(job_dir, exit_code)
+    if result.error in {"Codex 没有返回最终答复", "Codex 报告本轮失败"}:
+        return replace(result, error=result.error.replace("Codex", display_name, 1))
+    if result.error is None and result.session_id is None:
+        return replace(result, error="TRAE CLI 没有返回可续聊的会话号")
+    return result

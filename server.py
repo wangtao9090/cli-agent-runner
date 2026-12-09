@@ -15,6 +15,7 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 import agent_runner
+from agent_adapters import ACCOUNT_UNTESTED
 from agent_catalog import Catalog
 from cli_env import DATA_DIR_ENV, DIRECTORY_FLAG, directory_policy, enable_directory_mode
 
@@ -37,6 +38,9 @@ async def list_tools() -> list[types.Tool]:
         "新任务省略 mode 时用 full（本机原生全权限，可写工作目录外）。"
         "续聊省略 mode 时沿用原档位。需要只读或受限编辑时，显式提供 read 或 write。"
     )
+    if not policy:
+        permission_help += (f"{'、'.join(ACCOUNT_UNTESTED)} 未用真实账号测试，"
+                            "只支持显式 mode=read，不能创建工作树。")
     return [
         types.Tool(
             name="agent",
@@ -108,11 +112,6 @@ def dispatch(args: dict[str, Any]) -> str:
     if missing := [key for key in ("cli", "prompt", "cwd") if not args.get(key)]:
         raise ValueError(f"新任务缺少参数：{', '.join(missing)}")
 
-    policy = directory_policy()
-    if policy:
-        mode = args.get("mode", "read")
-        policy.check_job(args["cli"], mode, worktree=args.get("worktree", False))
-
     request = agent_runner.resolve_request(
         cli=args["cli"],
         prompt=args["prompt"],
@@ -121,6 +120,7 @@ def dispatch(args: dict[str, Any]) -> str:
         model=args.get("model"),
         effort=args.get("effort"),
         session=args.get("session"),
+        worktree=args.get("worktree", False),
     )
     request, notices = catalog.prepare(request)
     job = agent_runner.start(request, worktree=args.get("worktree", False), notices=tuple(notices))

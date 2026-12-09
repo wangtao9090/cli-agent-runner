@@ -6,6 +6,16 @@ from typing import cast
 
 from agent_types import Adapter, AdapterError
 
+# 真实账号及写入边界验收后再调整这些 CLI 的档位。
+ACCOUNT_UNTESTED = {
+    "qwen": "Qwen Code",
+    "kimi": "Kimi Code",
+    "trae": "TRAE CLI",
+    "opencode": "OpenCode",
+    "kiro": "Kiro CLI",
+    "grok": "Grok Build",
+}
+
 DISPLAY_NAMES = {
     "codex": "Codex",
     "copilot": "Copilot",
@@ -13,6 +23,7 @@ DISPLAY_NAMES = {
     "doubao": "豆包",
     "claude": "Claude Code",
     "codebuddy": "CodeBuddy",
+    **ACCOUNT_UNTESTED,
 }
 CLI_NAMES = tuple(DISPLAY_NAMES)
 

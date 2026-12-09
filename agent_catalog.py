@@ -14,7 +14,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from typing import NotRequired
 
+from agent_adapters import ACCOUNT_UNTESTED
 from agent_adapters.common import effort_name, model_name
 from agent_types import AdapterError
 from cli_env import resolve_data_dir
@@ -27,6 +29,7 @@ class CatalogEntry(CatalogSnapshot):
     last_attempt: float | None
     last_success: float | None
     error: str | None
+    account_tested: NotRequired[bool]
 
 
 class CatalogError(ValueError):
@@ -178,11 +181,14 @@ class Catalog:
     def list(self, cli=None, refresh=False) -> list[CatalogEntry]:
         if cli is not None:
             self._check_cli(cli)
-            return [self.refresh(cli) if refresh else self._entry(cli)]
-        if refresh:
-            return self._all()
-        current = self._read()
-        return [current.get(key, _unknown(key)) for key in self.clis]
+            entries = [self.refresh(cli) if refresh else self._entry(cli)]
+        elif refresh:
+            entries = self._all()
+        else:
+            current = self._read()
+            entries = [current.get(key, _unknown(key)) for key in self.clis]
+        return [{**entry, 'account_tested': False} if entry['cli'] in ACCOUNT_UNTESTED else entry
+                for entry in entries]
 
     async def run_periodic(self):
         """由 MCP 生命周期创建并取消；时点锚定服务启动，取消时清理本轮 CLI。"""
@@ -253,6 +259,8 @@ class Catalog:
         if version_changed or (model_id is not None and self._match(entry, model_id, effort, require_variant=False) is None):
             entry = self._refresh(cli, observed_version=version, before=entry)
         notes = []
+        if cli in ACCOUNT_UNTESTED:
+            notes.append(f'{ACCOUNT_UNTESTED[cli]} 适配尚未经真实账号测试')
         if entry['error']:
             notes.append(('沿用上次成功目录，' if entry['last_success'] else '') + '最近刷新失败：' + entry['error'])
         selected = self._match(entry, entry['default_model'] if model_id is None else model_id, effort)

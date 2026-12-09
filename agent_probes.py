@@ -13,12 +13,16 @@ import time
 from pathlib import Path
 from typing import TypedDict, NotRequired
 
-from agent_adapters import CLI_NAMES
+from agent_adapters import ACCOUNT_UNTESTED, CLI_NAMES
 from agent_adapters.common import effort_name, model_name
 from agent_types import AdapterError
 from cli_env import directory_policy, find_bin, native_environment, normalized_path, provider_env_keys
 
 CLIS = CLI_NAMES
+_EXECUTABLES = {'antigravity': ('agy', 'AGY_BIN'), 'trae': ('traecli', 'TRAE_BIN'),
+                'kiro': ('kiro-cli', 'KIRO_BIN')}
+# 新版本才提供这些隔离能力。旧版本及预览版不能靠参数猜测实现。
+_MINIMUM_READ_VERSIONS = {'opencode': (2, 2, 6), 'kiro': (3, 9, 0)}
 COMMON_ENV = ('HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM',
               'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
               'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy')
@@ -175,6 +179,52 @@ def parse_acp(data, options):
     return snapshot(models, 'session', 'codebuddy --acp initialize + session/new + codebuddy --help', options, config.get('currentValue'))
 
 
+def _acp_choices(config):
+    for option in config.get('options', []):
+        yield from option.get('options', [option])
+
+
+def parse_session_models(data, source):
+    options = data.get('configOptions') or []
+    config = next((option for option in options
+                   if option.get('category') == 'model' or option.get('id') == 'model'), {})
+    if config:
+        current_model = config.get('currentValue')
+        effort = next((option for option in options if option.get('category') == 'thought_level'
+                       or option.get('id') in ('thinking', 'effortLevel')), {})
+        effort_values = list(_acp_choices(effort))
+        current_efforts = levels(effort_values, 'value') if effort_values else None
+        models = []
+        for row in _acp_choices(config):
+            selected = row['value'] == current_model
+            models.append(model(row['value'], row.get('name'), current_efforts if selected else None,
+                                effort.get('currentValue') if selected else None))
+        return snapshot(models, 'session', source, default=current_model)
+    native = data.get('models') or {}
+    models = [model(row['modelId'], row.get('name')) for row in native.get('availableModels', [])]
+    return snapshot(models, 'session', source, default=native.get('currentModelId'))
+
+
+def parse_opencode_models(output):
+    ids = dict.fromkeys(line.strip() for line in output.splitlines()
+                        if re.fullmatch(r'[\w.-]+/[\w.:/@+\[\]-]+', line.strip()))
+    return snapshot([model(mid) for mid in ids], 'candidates', 'opencode models')
+
+
+def parse_grok_models(output):
+    models = []
+    default = None
+    listing = False
+    for line in output.splitlines():
+        if line.startswith('Default model: '):
+            default = line.removeprefix('Default model: ').strip()
+        elif line.strip() == 'Available models:':
+            listing = True
+        elif listing and (row := re.fullmatch(r'  [-*] (\S+)(?: \(default\))?', line)):
+            models.append(model(row[1]))
+    return snapshot(models, 'candidates', 'grok models', default=default)
+
+
 def _error(output, code):
     detail = output.lower()
     if re.search(r'unknown (?:sub)?command|unrecognized subcommand|unexpected argument|no such command', detail):
@@ -188,8 +238,8 @@ def _error(output, code):
 
 class _Commands:
     def __init__(self, cli, cwd, timeout, stop):
-        name = 'agy' if cli == 'antigravity' else cli
-        self.exe = find_bin(name, name.upper() + '_BIN')
+        name, override = _EXECUTABLES.get(cli, (cli, cli.upper() + '_BIN'))
+        self.exe = find_bin(name, override)
         self.cwd = cwd
         self.end = time.monotonic() + timeout
         self.stop = stop
@@ -292,16 +342,16 @@ def _stream(cmd, cli):
     return cmd.exchange(args, [message], response)
 
 
-def _acp(cmd):
+def _acp(cmd, args, label):
     messages = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': 1, 'clientCapabilities': {}}},
                 {'jsonrpc': '2.0', 'id': 2, 'method': 'session/new', 'params': {'cwd': cmd.cwd, 'mcpServers': []}}]
     def response(event, msg):
         if event.get('id') != msg['id'] or 'method' in event:
             return None
         if 'error' in event or not isinstance(event.get('result'), dict):
-            raise ProbeError('CodeBuddy ACP 拒绝目录请求')
+            raise ProbeError(f'{label} ACP 拒绝目录请求')
         return event['result']
-    return cmd.exchange(['--acp', *_BUDDY_ARGS], messages, response)
+    return cmd.exchange(args, messages, response)
 
 
 def _json_document(text):
@@ -327,9 +377,27 @@ def cli_version(cli, *, timeout=6, stop=None):
             text = cmd.run('--version')
         except (OSError, ProbeError):
             return None
-        # 只存版本号，避免首次运行提示、路径或环境诊断进入缓存。
-        match = re.search(r'(?<![\w.])v?(\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?)(?!\w|\.\d)', text)
-        return match[1] if match else None
+        return _parse_version(text)
+
+
+def _parse_version(text):
+    # 只存版本号，避免首次运行提示、路径或环境诊断进入缓存。
+    match = re.search(r'(?<![\w.])v?(\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?)(?!\w|\.\d)', text)
+    return match[1] if match else None
+
+
+def require_read_version(cli: str) -> None:
+    if cli in _MINIMUM_READ_VERSIONS:
+        _check_read_version(cli, cli_version(cli))
+
+
+def _check_read_version(cli, version):
+    minimum = _MINIMUM_READ_VERSIONS[cli]
+    parsed = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:\+[A-Za-z0-9.-]+)?', version or '')
+    actual = tuple(map(int, parsed.groups())) if parsed else ()
+    if not actual or actual[0] != minimum[0] or actual < minimum:
+        required = '.'.join(map(str, minimum))
+        raise ProbeError(f'{cli} 只读档要求 {required} 或同一主版本的更新稳定版；当前版本：{version or "未知"}')
 
 
 def probe_catalog(cli, *, allow_fallback=True, timeout=30, stop=None):
@@ -338,6 +406,8 @@ def probe_catalog(cli, *, allow_fallback=True, timeout=30, stop=None):
     with tempfile.TemporaryDirectory(prefix='cli-agent-runner-models-') as cwd:
         cmd = _Commands(cli, cwd, timeout, stop)
         try:
+            if cli in ACCOUNT_UNTESTED and not cmd.exe:
+                raise UnsupportedCommand('找不到 CLI 可执行文件')
             if cli == 'codex':
                 if directory_policy() is None:
                     try:
@@ -356,13 +426,44 @@ def probe_catalog(cli, *, allow_fallback=True, timeout=30, stop=None):
                 return parse_agy(cmd.run('models'), cmd.run('--help'))
             if cli == 'claude':
                 return parse_claude(_stream(cmd, cli))
+            if cli in _MINIMUM_READ_VERSIONS:
+                _check_read_version(cli, _parse_version(cmd.run('--version')))
+            if cli == 'opencode':
+                from agent_adapters import opencode
+
+                cmd.env.update(opencode.read_environment(Path(cwd) / 'config'))
+                return parse_opencode_models(cmd.run('models', '--standalone'))
+            if cli == 'grok':
+                from agent_adapters import grok
+
+                cmd.env.update(grok.read_environment())
+                return parse_grok_models(cmd.run('--no-auto-update', 'models'))
+            if cli == 'kiro':
+                from agent_adapters import kiro
+
+                args = ['acp', '--agent-engine=v3', '--workspace-trust=untrusted']
+                cmd.env.update(kiro.read_environment())
+                return parse_session_models(_acp(cmd, args, 'Kiro CLI'), 'kiro-cli acp session/new')
+            if cli == 'qwen':
+                from agent_adapters import qwen
+
+                return parse_session_models(_acp(cmd, qwen.CATALOG_ARGS, 'Qwen Code'), 'qwen --acp session/new')
+            if cli == 'kimi':
+                from agent_adapters import kimi
+
+                cmd.env.update(kimi.read_environment(Path(cwd)))
+                return parse_session_models(_acp(cmd, kimi.CATALOG_ARGS, 'Kimi Code'), 'kimi acp session/new')
+            if cli == 'trae':
+                raise ProbeError('TRAE CLI 尚无已确认的隔离模型目录查询，请用其原生 /model 列表')
+            if cli != 'codebuddy':
+                raise ProbeError('CLI 未提供可识别的模型目录')
             options = help_levels(cmd.run('--help'), '--effort')
             # 首次探测为只读 stream-json 后备握手预留同一总时限的一部分。
             deadline = cmd.end
             if allow_fallback:
                 cmd.end -= max(0, deadline - time.monotonic()) / 3
             try:
-                return parse_acp(_acp(cmd), options)
+                return parse_acp(_acp(cmd, ['--acp', *_BUDDY_ARGS], 'CodeBuddy'), options)
             except (ProbeError, OSError, KeyError, TypeError, ValueError, AttributeError):
                 if not allow_fallback:
                     raise

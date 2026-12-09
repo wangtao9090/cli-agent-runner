@@ -3,7 +3,7 @@
   "name": "cli-agent-runner",
   "display_name": "CLI Agent Runner",
   "version": "0.8.2",
-  "description": "Delegate work to six local AI CLI agents with background jobs, session resumption, permission modes, and an automatically refreshed model catalog.",
+  "description": "Delegate work to local AI CLI agents with background jobs, session resumption, permission modes, and an automatically refreshed model catalog.",
   "author": {
     "name": "wangtao"
   },
@@ -32,7 +32,7 @@
   "tools": [
     {
       "name": "agent",
-      "description": "Dispatch local CLI agents, check or cancel jobs, resume sessions, and use Git worktrees. New jobs default to full permissions."
+      "description": "Dispatch local CLI agents, check or cancel jobs, resume sessions, and use Git worktrees. New jobs default to full permissions except for experimental adapters, which require read mode."
     },
     {
       "name": "agent_models",

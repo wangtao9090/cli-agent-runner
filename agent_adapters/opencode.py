@@ -1,0 +1,130 @@
+"""OpenCode 2 的独立只读进程及逐行 JSON 结果。"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+from agent_types import AdapterError, CliResult, LaunchSpec, Request
+from cli_env import provider_env_keys
+
+from .common import error_message, executable, exit_error, nonempty, output_events, read_output, token_usage, validate
+
+display_name = "OpenCode"
+_AGENT = "cli-agent-runner-reader"
+
+
+def _rule(action: str, resource: str, effect: str) -> dict[str, str]:
+    return {"action": action, "resource": resource, "effect": effect}
+
+
+def read_environment(config_home: Path) -> dict[str, str]:
+    config = config_home / "opencode" / "opencode.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    permissions = [
+        _rule("*", "*", "deny"),
+        *(_rule(tool, "*", "allow") for tool in ("read", "glob", "grep")),
+        _rule("external_directory", "*", "deny"),
+    ]
+    policies = [
+        _rule("mcp.use", "*", "deny"),
+        _rule("plugin.use", "*", "deny"),
+        _rule("skill.use", "*", "deny"),
+        _rule("websearch.use", "*", "deny"),
+        *(_rule("tool.use", f"{tool}:*", "deny") for tool in (
+            "edit", "shell", "external_directory", "subagent", "execute", "webfetch", "websearch",
+        )),
+    ]
+    config.write_text(json.dumps({
+        "default_agent": _AGENT,
+        "agents": {_AGENT: {"mode": "primary", "permissions": permissions}},
+        "permissions": permissions,
+        "policies": policies,
+        "snapshots": False,
+        "automations": False,
+        "share": "disabled",
+        "update": "disable",
+    }), encoding="utf-8")
+    # 单独的配置根目录不替换本机认证和会话所在的数据目录。
+    return {
+        "XDG_CONFIG_HOME": str(config_home),
+        "OPENCODE_CONFIG": str(config),
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+        "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+        "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT": "1",
+        "OPENCODE_DISABLE_AUTOUPDATE": "1",
+    }
+
+
+def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
+    validate(request)
+    if request.mode != "read":
+        raise AdapterError("OpenCode 当前只开放 read 档，写入权限尚未通过验收")
+    if "\0" in request.prompt:
+        raise AdapterError("OpenCode 的任务书参数不能包含 NUL")
+    if request.model is not None and not request.model.partition("/")[2]:
+        raise AdapterError("OpenCode 的模型需使用 provider/model 格式")
+    if request.effort is not None and request.model is None:
+        raise AdapterError("OpenCode 的推理变体需要同时指定 provider/model")
+
+    binary = executable("opencode", "OPENCODE_BIN")
+    argv = [binary, "run", "--standalone", "--format", "json", "--agent", _AGENT]
+    if request.model is not None:
+        selector = request.model
+        if request.effort is not None:
+            selector += f"#{request.effort}"
+        argv += ["--model", selector]
+    if request.session is not None:
+        argv += ["--session", request.session]
+    argv += ["--", request.prompt]
+    if request.session is not None:
+        worker = Path(__file__).with_name("opencode_resume.py").resolve()
+        argv = [sys.executable, str(worker), request.session, *argv]
+    return LaunchSpec(argv, None, provider_env_keys("opencode"), read_environment(job_dir / "opencode-config"))
+
+
+def parse_result(job_dir: Path, exit_code: int) -> CliResult:
+    raw = read_output(job_dir / "events.jsonl")
+    session = None
+    error = None
+    answer_parts: list[str] = []
+    last_message = None
+    counts: dict[str, int] = {}
+    reason = None
+    for event in output_events(raw):
+        event_type = event.get("type")
+        if event_type not in ("step_start", "step_finish", "text", "error", "tool_use"):
+            continue
+        part = event.get("part")
+        if not isinstance(part, dict):
+            part = {}
+        event_session = nonempty(event.get("sessionID")) or nonempty(part.get("sessionID"))
+        if event_session is not None and session is not None and event_session != session:
+            return CliResult(error="OpenCode 输出混入多个会话")
+        session = event_session or session
+        if event_type == "error":
+            detail = event.get("error")
+            if isinstance(detail, dict):
+                nested = detail.get("data")
+                error = error_message(nested) or error_message(detail) or nonempty(detail.get("name"))
+            else:
+                error = error_message(detail)
+            error = error or "OpenCode 报告任务失败"
+        elif event_type == "text" and isinstance(part.get("text"), str):
+            message = nonempty(part.get("messageID"))
+            if message is not None and last_message is not None and message != last_message:
+                answer_parts.clear()
+            last_message = message or last_message
+            answer_parts.append(part["text"])
+        elif event_type == "step_finish":
+            reason = nonempty(part.get("reason"))
+            for name, count in (token_usage(part.get("tokens")) or {}).items():
+                counts[name] = counts.get(name, 0) + count
+    if exit_code:
+        error = exit_error(job_dir, exit_code, error)
+    elif error is None and reason in ("length", "content-filter", "error", "refusal", "cancelled", "canceled"):
+        error = f"OpenCode 未完成回合（{reason}）"
+    answer = nonempty("\n".join(answer_parts))
+    if error is None and (answer is None or session is None):
+        error = nonempty(read_output(job_dir / "stderr.log")) or "OpenCode 没有返回答复或会话号"
+    return CliResult(answer if not error else None, session, counts or None, error)

@@ -12,6 +12,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parent.parent
 NAME = "cli-agent-runner"
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+NEW_ADAPTERS = ("acp", "grok", "kimi", "kimi_acp", "kiro", "kiro_acp", "native_profile", "opencode", "opencode_resume", "qwen", "trae")
 
 
 class DirectoryPackageTests(unittest.TestCase):
@@ -28,6 +29,9 @@ class DirectoryPackageTests(unittest.TestCase):
                     self.assertFalse((plugin / "README.zh-CN.md").exists())
                     for name in ("uv.lock", "pyproject.toml", "server.py", "LICENSE"):
                         self.assertEqual((ROOT / name).read_bytes(), (plugin / name).read_bytes())
+                    for name in NEW_ADAPTERS:
+                        path = Path("agent_adapters") / f"{name}.py"
+                        self.assertEqual((ROOT / path).read_bytes(), (plugin / path).read_bytes())
                     for name in ("README.md", "PRIVACY.md", "HOSTS.md", "HOSTS.zh-CN.md"):
                         self.assertEqual((ROOT / "packaging" / name).read_bytes(), (plugin / name).read_bytes())
 
@@ -76,6 +80,9 @@ class DirectoryPackageTests(unittest.TestCase):
                 self.assertEqual(archive.read("uv.lock"), (ROOT / "uv.lock").read_bytes())
                 self.assertEqual(archive.read("README.md"), (ROOT / "README.md").read_bytes())
                 self.assertNotIn("README.zh-CN.md", archive.namelist())
+                for name in NEW_ADAPTERS:
+                    path = f"agent_adapters/{name}.py"
+                    self.assertEqual(archive.read(path), (ROOT / path).read_bytes())
                 setup = json.loads(archive.read("manifest.json"))["server"]["mcp_config"]
                 self.assertIn("--locked", setup["args"])
                 self.assertNotIn("--directory-mode", setup["args"])

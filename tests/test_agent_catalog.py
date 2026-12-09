@@ -15,7 +15,10 @@ from unittest.mock import patch
 from helpers import make_fake_cli, read_calls, set_behavior
 from agent_types import Request
 from agent_catalog import Catalog, CatalogError
-from agent_probes import CLIS, ProbeError, parse_acp, parse_copilot, parse_codex, parse_claude, parse_doubao, parse_agy, probe_catalog
+from agent_probes import (
+    CLIS, ProbeError, parse_acp, parse_agy, parse_claude, parse_codex, parse_copilot, parse_doubao,
+    parse_grok_models, parse_opencode_models, parse_session_models, probe_catalog,
+)
 
 
 def request(cli, model=None, effort=None):
@@ -27,6 +30,37 @@ def sample(model='alpha'):
 
 
 class ParserTests(unittest.TestCase):
+    def test_experimental_catalogs_keep_public_models_and_preserve_coverage(self):
+        open_code = parse_opencode_models("Reading catalog\nprovider/alpha\nprovider/alpha\nprovider/beta")
+        self.assertEqual(open_code["coverage"], "candidates")
+        self.assertEqual([model["id"] for model in open_code["models"]], ["provider/alpha", "provider/beta"])
+        grok = parse_grok_models(
+            "You are logged in with private@example.com.\nDefault model: default-model\n"
+            "Available models:\n  * default-model (default)\n  - other-model\n"
+        )
+        self.assertEqual(grok["coverage"], "candidates")
+        self.assertEqual(grok["default_model"], "default-model")
+        self.assertNotIn("private@example", json.dumps(grok))
+        acp = parse_session_models({
+            "configOptions": [
+                {"id": "model", "currentValue": "one", "options": [
+                    {"group": "provider", "options": [{"value": "one", "name": "One"}]},
+                    {"value": "two", "name": "Two"},
+                ]},
+            ],
+            "account": "private@example.com",
+        }, "fixture session")
+        self.assertEqual(acp["coverage"], "session")
+        self.assertEqual(acp["default_model"], "one")
+        self.assertEqual([model["id"] for model in acp["models"]], ["one", "two"])
+        native = parse_session_models({"models": {"currentModelId": "solo", "availableModels": [
+            {"modelId": "solo", "name": "Solo"}],
+        }}, "native session")
+        self.assertEqual(native["default_model"], "solo")
+        self.assertNotIn("private@example", json.dumps(acp))
+        with self.assertRaises(ProbeError):
+            parse_grok_models("Please log in.")
+
     def test_codebuddy_acp_efforts_are_model_specific(self):
         data = {'account': 'secret@example.com', 'configOptions': [{'id': 'model', 'currentValue': 'blue', 'options': [
             {'value': 'blue', 'name': '蓝', '_meta': {'effortOptions': [{'value': 'swift'}, {'value': 'enabled'}]}},
@@ -101,7 +135,7 @@ class RefreshTests(unittest.TestCase):
             self.catalog.validate(request('doubao', 'missing'))
         self.assertEqual(len(self.calls), 4)
         self.catalog.list(refresh=True)
-        self.assertCountEqual(self.calls[-6:], CLIS)
+        self.assertCountEqual(self.calls[-len(CLIS):], CLIS)
 
     def test_failure_preserves_cache_and_never_accepts_unsafe_value(self):
         self.catalog.refresh('doubao')
@@ -402,12 +436,12 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
                     try:
                         self.assertEqual(await asyncio.wait_for(sleeps.get(), 5), 86400)
                         self.assertEqual(cat.list('codex')[0], old)
-                        self.assertEqual([e['models'][0]['id'] for e in cat.list() if e['cli'] != 'codex'], ['new'] * 5)
+                        self.assertEqual([e['models'][0]['id'] for e in cat.list() if e['cli'] != 'codex'], ['new'] * (len(CLIS) - 1))
                         model_id[0] = 'recovered'
                         moment[0] += 86400
                         wake.set()
                         self.assertEqual(await asyncio.wait_for(sleeps.get(), 5), 86400)
-                        self.assertEqual([e['models'][0]['id'] for e in cat.list()], ['recovered'] * 6)
+                        self.assertEqual([e['models'][0]['id'] for e in cat.list()], ['recovered'] * len(CLIS))
                     finally:
                         task.cancel()
                         with self.assertRaises(asyncio.CancelledError):

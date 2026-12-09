@@ -14,6 +14,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 import helpers
+from agent_adapters.qwen import CATALOG_ARGS
 
 ROOT = Path(__file__).resolve().parent.parent
 BINARIES = {
@@ -23,8 +24,15 @@ BINARIES = {
     "DOUBAO_BIN": "doubao",
     "CLAUDE_BIN": "claude",
     "CODEBUDDY_BIN": "codebuddy",
+    "QWEN_BIN": "qwen",
+    "KIMI_BIN": "kimi",
+    "TRAE_BIN": "traecli",
+    "OPENCODE_BIN": "opencode",
+    "KIRO_BIN": "kiro-cli",
+    "GROK_BIN": "grok",
 }
-CLI_NAMES = {"codex", "copilot", "antigravity", "doubao", "claude", "codebuddy"}
+UNTESTED_CLIS = {"qwen", "kimi", "trae", "opencode", "kiro", "grok"}
+CLI_NAMES = {"codex", "copilot", "antigravity", "doubao", "claude", "codebuddy"} | UNTESTED_CLIS
 SESSION = "00000000-1111-4222-8333-444444444444"
 
 
@@ -97,6 +105,86 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(schema["cli"]["enum"]), CLI_NAMES)
         self.assertIn("full", actual["agent"].description)
         self.assertNotIn("default", schema["mode"])
+
+    async def test_stdio_labels_new_adapters_and_refuses_mutating_modes(self):
+        async def body(session):
+            result = await session.call_tool("agent_models", {})
+            catalog = {entry["cli"]: entry for entry in json.loads(self.text(result))}
+            self.assertEqual({cli for cli, entry in catalog.items() if entry.get("account_tested") is False},
+                             UNTESTED_CLIS)
+            for cli in sorted(UNTESTED_CLIS):
+                base = {"cli": cli, "prompt": "读样例", "cwd": str(self.repo), "wait_sec": 0}
+                for options in ({}, {"mode": "write"}, {"mode": "full"}, {"mode": "read", "worktree": True}):
+                    with self.subTest(cli=cli, options=options):
+                        result = await session.call_tool("agent", {**base, **options})
+                        self.assertIn("只支持显式", self.text(result))
+
+        await self.with_session(body)
+        self.assertFalse((self.tmp / "state" / "jobs").exists())
+
+    async def test_stdio_rejects_old_binaries_before_querying_or_launching(self):
+        old = {"opencode": ("OPENCODE_BIN", "2.2.5"), "kiro": ("KIRO_BIN", "3.8.1")}
+        for env, version in old.values():
+            helpers.set_behavior(self.bins[env], read_stdin=False, exit_code=1,
+                                 routes=[{"prefix": ["--version"], "stdout": version, "read_stdin": False}])
+
+        async def body(session):
+            for cli, (_, version) in old.items():
+                with self.subTest(cli=cli):
+                    models = await session.call_tool("agent_models", {"cli": cli, "refresh": True})
+                    entry, = json.loads(self.text(models))
+                    self.assertIn(version, entry["error"])
+                    self.assertFalse(entry["account_tested"])
+                    result = await session.call_tool("agent", {
+                        "cli": cli, "prompt": "读样例", "cwd": str(self.repo), "mode": "read", "wait_sec": 0,
+                    })
+                    self.assertIn(version, self.text(result))
+
+        await self.with_session(body)
+        for env, _ in old.values():
+            calls = helpers.read_calls(self.bins[env])
+            self.assertTrue(calls)
+            self.assertTrue(all(call["argv"][1:] == ["--version"] for call in calls))
+
+    async def test_stdio_qwen_queues_retrieves_and_resumes_only_the_bound_session(self):
+        binary = self.bins["QWEN_BIN"]
+
+        def respond(session_id, answer):
+            helpers.set_behavior(
+                binary, read_stdin=False,
+                routes=[
+                    {"prefix": ["--version"], "stdout": "qwen 1.2.3\n", "read_stdin": False},
+                    {"prefix": list(CATALOG_ARGS),
+                     "exit_code": 1, "read_stdin": False},
+                ],
+                events=[{"type": "result", "subtype": "success", "is_error": False,
+                         "session_id": session_id, "result": answer}],
+            )
+
+        async def body(session):
+            args = {"cli": "qwen", "prompt": "读样例", "cwd": str(self.repo)}
+            queued = self.text(await session.call_tool("agent", {**args, "mode": "read", "wait_sec": 0}))
+            job_id = re.search(r"任务号：(ag-[\w-]+)", queued).group(1)
+            first = self.text(await session.call_tool("agent", {"job": job_id, "wait_sec": 10}))
+            self.assertIn("QWEN_SAMPLE", first)
+            self.assertIn(SESSION, first)
+            self.assertIn("未经真实账号测试", first)
+
+            respond("unexpected-session", "WRONG_CONVERSATION")
+            refused = self.text(await session.call_tool("agent", {**args, "session": SESSION, "wait_sec": 10}))
+            self.assertIn("没有返回预期的会话号", refused)
+            self.assertNotIn("WRONG_CONVERSATION", refused)
+
+            respond(SESSION, "QWEN_SAMPLE-RESUMED")
+            final = self.text(await session.call_tool("agent", {**args, "session": SESSION, "wait_sec": 10}))
+            self.assertIn("QWEN_SAMPLE-RESUMED", final)
+            self.assertIn(SESSION, final)
+
+        respond(SESSION, "QWEN_SAMPLE")
+        await self.with_session(body)
+        resumes = [entry["argv"] for entry in helpers.read_calls(binary) if "--resume" in entry["argv"]]
+        self.assertEqual(len(resumes), 2)
+        self.assertTrue(all(argv[argv.index("--resume") + 1] == SESSION for argv in resumes))
 
     async def test_stdio_keeps_catalog_jobs_and_sessions_in_startup_root(self):
         legacy = self.tmp / ".claude" / "ai-crew"

@@ -1,6 +1,6 @@
 # CLI Agent Runner
 
-CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to local instances of Codex, Copilot, Antigravity, Doubao, Claude Code, or CodeBuddy. The caller chooses the CLI, model, and reasoning effort, then decides how to verify and use the result.
+CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to local AI CLIs, including Codex, Copilot, Antigravity, Doubao, Claude Code, and CodeBuddy. The caller chooses the CLI, model, and reasoning effort, then decides how to verify and use the result.
 
 ## Installation
 
@@ -63,9 +63,24 @@ The demo starts the real MCP server with a simulated Codex CLI and temporary dat
 
 For a real run, install and sign in to the CLI you want to use, then try the read-only example below. [Demo source](https://github.com/wangtao9090/cli-agent-runner/tree/main/examples)
 
+## Experimental CLIs
+
+These six adapters are **untested with real accounts**. They are available in the ordinary server and require explicit `mode: "read"` for new jobs. Install and authenticate with the selected CLI before using it. They can return a native session ID for follow-ups after successful runs.
+
+| Agent ID | CLI executable | Account setup or model selection |
+| --- | --- | --- |
+| `qwen` | `qwen` | Sign in through Qwen Code and use its native model ID. |
+| `kimi` | `kimi` | Use the current Kimi Code CLI with ACP. Set `KIMI_CODE_HOME` to `<runner data directory>/profiles/kimi` when signing in. |
+| `trae` | `traecli` | Use TRAE CLI 2.0. Use its interactive `/model` list to find model IDs. |
+| `opencode` | `opencode` | Use a stable OpenCode 2.x version starting at 2.2.6. Model IDs use `provider/model`. |
+| `kiro` | `kiro-cli` | Use a stable Kiro CLI 3.x version starting at 3.9.0. Sign in with `KIRO_HOME` set to `<runner data directory>/profiles/kiro` for the dedicated profile. |
+| `grok` | `grok` | Use the current Grok Build CLI. Sign in with `GROK_HOME` set to `<runner data directory>/profiles/grok`, or supply `XAI_API_KEY` to the ordinary server. |
+
+`agent_models` marks these entries with `account_tested: false`. A CLI-reported list describes the scope in its `coverage` field. An unknown list leaves model selection to the installed CLI.
+
 ## Running and retrieving jobs
 
-A new `agent` job requires `cli`, a complete `prompt`, and an absolute `cwd`. Valid `cli` values are `codex`, `copilot`, `antigravity`, `doubao`, `claude`, and `codebuddy`. Set `model` and `effort` to select a model and reasoning effort. The CLI can choose its defaults when these are omitted. When no model is specified, Codex first checks the top-level `model` setting in its local configuration.
+A new `agent` job requires `cli`, a complete `prompt`, and an absolute `cwd`. The established adapters are `codex`, `copilot`, `antigravity`, `doubao`, `claude`, and `codebuddy`. The ordinary server also accepts the [experimental adapter IDs](#experimental-clis). Set `model` and `effort` to select a model and reasoning effort. The CLI can choose its defaults when these are omitted. When no model is specified, Codex first checks the top-level `model` setting in its local configuration.
 
 ```json
 {"cli":"codex","mode":"read","cwd":"/absolute/project","prompt":"Read the README, summarize the local verification steps, and identify what still lacks verification.","wait_sec":0}
@@ -91,7 +106,7 @@ The result includes the CLI, permission mode, job ID, and status. It also includ
 
 ## Permissions and Git worktrees
 
-**A new job defaults to `full` if you omit `mode`.** This mode uses the CLI's native full-access option and may let it access the network or write outside the working directory. Define the task scope in the prompt. Commits, pushes, and deployments are up to the caller.
+**A new job for an established adapter defaults to `full` if you omit `mode`.** This mode uses the CLI's native full-access option and may let it access the network or write outside the working directory. Define the task scope in the prompt. Commits, pushes, and deployments are up to the caller.
 
 | CLI | `read` | `write` | `full` |
 | --- | --- | --- | --- |
@@ -134,7 +149,7 @@ Omitting `refresh` reads the cache. If a refresh fails, the server keeps the las
 | --- | --- |
 | `CLI_AGENT_RUNNER_DATA_DIR` | Local path for jobs, logs, registered sessions, and the catalog cache. New installations default to `~/.claude/cli-agent-runner`. |
 | `CLI_AGENT_RUNNER_TIMEOUT` | Maximum runtime for a job, in seconds. Defaults to 3600. |
-| `CODEX_BIN`, `COPILOT_BIN`, `AGY_BIN`, `DOUBAO_BIN`, `CLAUDE_BIN`, `CODEBUDDY_BIN` | Overrides the executable found on `PATH` for the corresponding CLI. |
+| `CODEX_BIN`, `COPILOT_BIN`, `AGY_BIN`, `DOUBAO_BIN`, `CLAUDE_BIN`, `CODEBUDDY_BIN`, `QWEN_BIN`, `KIMI_BIN`, `TRAE_BIN`, `OPENCODE_BIN`, `KIRO_BIN`, `GROK_BIN` | Overrides the executable found on `PATH` for the corresponding CLI. |
 
 The server expands `~` in custom data paths and uses the same resolved path for jobs and the catalog. For upgrades, the old variables `AI_CREW_DATA_DIR` and `AI_CREW_TIMEOUT` are used when their corresponding new variables are unset or empty. With no overrides, an existing `~/.claude/ai-crew` directory is used until `~/.claude/cli-agent-runner` exists.
 

@@ -10,8 +10,9 @@ SERVER_FILES = (
     "agent_job_io.py", "agent_catalog.py", "agent_probes.py", "agent_runtime.py",
 )
 ADAPTERS = (
-    "__init__", "antigravity", "claude", "codebuddy", "codex", "common",
-    "copilot", "doubao", "doubao_acp",
+    "__init__", "acp", "antigravity", "claude", "codebuddy", "codex", "common",
+    "copilot", "doubao", "doubao_acp", "grok", "kimi", "kimi_acp",
+    "kiro", "kiro_acp", "native_profile", "opencode", "opencode_resume", "qwen", "trae",
 )
 
 
