@@ -20,9 +20,10 @@ from cli_env import directory_policy, find_bin, native_environment, normalized_p
 
 CLIS = CLI_NAMES
 _EXECUTABLES = {'antigravity': ('agy', 'AGY_BIN'), 'trae': ('traecli', 'TRAE_BIN'),
-                'kiro': ('kiro-cli', 'KIRO_BIN')}
+                'kiro': ('kiro-cli', 'KIRO_BIN'), 'deepseek': ('dsh', 'DSH_BIN')}
 # 新版本才提供这些隔离能力。旧版本及预览版不能靠参数猜测实现。
 _MINIMUM_READ_VERSIONS = {'opencode': (2, 2, 6), 'kiro': (3, 9, 0)}
+_PINNED_READ_VERSIONS = {'deepseek': '0.2.3-alpha.4'}
 COMMON_ENV = ('HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM',
               'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
               'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy')
@@ -243,7 +244,9 @@ class _Commands:
         self.cwd = cwd
         self.end = time.monotonic() + timeout
         self.stop = stop
-        self.env = native_environment(COMMON_ENV, provider_env_keys(cli))
+        # DeepSeek 目录只查询本机版本，不需要账户凭据。
+        provider = () if cli == 'deepseek' else provider_env_keys(cli)
+        self.env = native_environment(COMMON_ENV, provider)
         self.env.update(PATH=normalized_path(), TMPDIR=cwd, NO_COLOR='1', DISABLE_AUTOUPDATER='1')
         if cli == 'codebuddy':
             self.env['CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS'] = '1'
@@ -387,11 +390,15 @@ def _parse_version(text):
 
 
 def require_read_version(cli: str) -> None:
-    if cli in _MINIMUM_READ_VERSIONS:
+    if cli in _MINIMUM_READ_VERSIONS or cli in _PINNED_READ_VERSIONS:
         _check_read_version(cli, cli_version(cli))
 
 
 def _check_read_version(cli, version):
+    if pinned := _PINNED_READ_VERSIONS.get(cli):
+        if version != pinned:
+            raise ProbeError(f'{cli} 只读档要求 {pinned}；当前版本：{version or "未知"}')
+        return
     minimum = _MINIMUM_READ_VERSIONS[cli]
     parsed = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:\+[A-Za-z0-9.-]+)?', version or '')
     actual = tuple(map(int, parsed.groups())) if parsed else ()
@@ -426,8 +433,12 @@ def probe_catalog(cli, *, allow_fallback=True, timeout=30, stop=None):
                 return parse_agy(cmd.run('models'), cmd.run('--help'))
             if cli == 'claude':
                 return parse_claude(_stream(cmd, cli))
-            if cli in _MINIMUM_READ_VERSIONS:
+            if cli in _MINIMUM_READ_VERSIONS or cli in _PINNED_READ_VERSIONS:
                 _check_read_version(cli, _parse_version(cmd.run('--version')))
+            if cli == 'deepseek':
+                # 随固定 headless 版本提供的默认模型，和 ACP 模型选项或账户权限无关。
+                return snapshot([model('deepseek-flash')], 'candidates', 'dsh default headless profile',
+                                default='deepseek-flash')
             if cli == 'opencode':
                 from agent_adapters import opencode
 

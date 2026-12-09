@@ -12,7 +12,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parent.parent
 NAME = "cli-agent-runner"
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-NEW_ADAPTERS = ("acp", "grok", "kimi", "kimi_acp", "kiro", "kiro_acp", "native_profile", "opencode", "opencode_resume", "qwen", "trae")
+NEW_ADAPTERS = ("acp", "deepseek", "grok", "kimi", "kimi_acp", "kiro", "kiro_acp", "native_profile", "opencode", "opencode_resume", "qwen", "trae")
 
 
 class DirectoryPackageTests(unittest.TestCase):
@@ -32,7 +32,8 @@ class DirectoryPackageTests(unittest.TestCase):
                     for name in NEW_ADAPTERS:
                         path = Path("agent_adapters") / f"{name}.py"
                         self.assertEqual((ROOT / path).read_bytes(), (plugin / path).read_bytes())
-                    for name in ("README.md", "PRIVACY.md", "HOSTS.md", "HOSTS.zh-CN.md"):
+                    self.assertFalse((plugin / "HOSTS.zh-CN.md").exists())
+                    for name in ("README.md", "PRIVACY.md", "HOSTS.md"):
                         self.assertEqual((ROOT / "packaging" / name).read_bytes(), (plugin / name).read_bytes())
 
             for client, manifest_file, mcp_file in (

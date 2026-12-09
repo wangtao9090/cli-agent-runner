@@ -30,8 +30,9 @@ BINARIES = {
     "OPENCODE_BIN": "opencode",
     "KIRO_BIN": "kiro-cli",
     "GROK_BIN": "grok",
+    "DSH_BIN": "dsh",
 }
-UNTESTED_CLIS = {"qwen", "kimi", "trae", "opencode", "kiro", "grok"}
+UNTESTED_CLIS = {"qwen", "kimi", "trae", "opencode", "kiro", "grok", "deepseek"}
 CLI_NAMES = {"codex", "copilot", "antigravity", "doubao", "claude", "codebuddy"} | UNTESTED_CLIS
 SESSION = "00000000-1111-4222-8333-444444444444"
 
@@ -71,10 +72,10 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
             sleep=task_sleep,
         )
 
-    async def with_session(self, body, *, default_data_dir=False):
+    async def with_session(self, body, *, default_data_dir=False, extra_env=None):
         inherited = {k: v for k, v in os.environ.items() if not k.startswith(("CLI_AGENT_RUNNER_", "AI_CREW_"))}
         env = {**inherited, **{k: str(v) for k, v in self.bins.items()},
-               "CODEX_HOME": str(self.tmp / "codex-home")}
+               "CODEX_HOME": str(self.tmp / "codex-home"), **(extra_env or {})}
         if default_data_dir:
             env["HOME"] = str(self.tmp)
         else:
@@ -123,7 +124,8 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.tmp / "state" / "jobs").exists())
 
     async def test_stdio_rejects_old_binaries_before_querying_or_launching(self):
-        old = {"opencode": ("OPENCODE_BIN", "2.2.5"), "kiro": ("KIRO_BIN", "3.8.1")}
+        old = {"opencode": ("OPENCODE_BIN", "2.2.5"), "kiro": ("KIRO_BIN", "3.8.1"),
+               "deepseek": ("DSH_BIN", "0.2.2-rc.5")}
         for env, version in old.values():
             helpers.set_behavior(self.bins[env], read_stdin=False, exit_code=1,
                                  routes=[{"prefix": ["--version"], "stdout": version, "read_stdin": False}])
@@ -185,6 +187,50 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
         resumes = [entry["argv"] for entry in helpers.read_calls(binary) if "--resume" in entry["argv"]]
         self.assertEqual(len(resumes), 2)
         self.assertTrue(all(argv[argv.index("--resume") + 1] == SESSION for argv in resumes))
+
+    async def test_stdio_deepseek_lists_default_queues_and_resumes(self):
+        binary = self.bins["DSH_BIN"]
+        delegate_session = f"session-{SESSION}"
+
+        def respond(answer):
+            helpers.set_behavior(
+                binary,
+                routes=[{"prefix": ["--version"], "stdout": "0.2.3-alpha.4\n", "read_stdin": False}],
+                events=[
+                    {"type": "session", "sessionId": delegate_session},
+                    {"type": "final", "sessionId": delegate_session, "text": answer,
+                     "reason": {"kind": "completed"}},
+                ],
+            )
+
+        async def body(session):
+            models = await session.call_tool("agent_models", {"cli": "deepseek", "refresh": True})
+            model_list, = json.loads(self.text(models))
+            self.assertEqual(model_list["coverage"], "candidates")
+            self.assertEqual(model_list["default_model"], "deepseek-flash")
+            self.assertFalse(model_list["account_tested"])
+            args = {"cli": "deepseek", "prompt": "Read the synthetic sample.", "cwd": str(self.repo),
+                    "mode": "read", "wait_sec": 0}
+            dispatched = self.text(await session.call_tool("agent", args))
+            job_id = re.search(r"任务号：(ag-[\w-]+)", dispatched).group(1)
+            result = self.text(await session.call_tool("agent", {"job": job_id, "wait_sec": 10}))
+            self.assertIn("DSH_SAMPLE", result)
+            self.assertIn(delegate_session, result)
+            respond("DSH_SAMPLE-RESUMED")
+            continued = self.text(await session.call_tool("agent", {**args, "session": delegate_session, "wait_sec": 10}))
+            self.assertIn("DSH_SAMPLE-RESUMED", continued)
+            self.assertIn(delegate_session, continued)
+
+        respond("DSH_SAMPLE")
+        await self.with_session(body, extra_env={"DEEPSEEK_API_KEY": "fixture-dsh-key"})
+        calls = helpers.read_calls(binary)
+        probes = [entry for entry in calls if entry["argv"][1:] == ["--version"]]
+        self.assertTrue(probes)
+        for probe in probes:
+            self.assertNotIn("DEEPSEEK_API_KEY", probe["env_keys"])
+        resumed, = [entry for entry in calls if "--session-id" in entry["argv"]]
+        self.assertEqual(resumed["argv"][resumed["argv"].index("--session-id") + 1], delegate_session)
+        self.assertIn("DEEPSEEK_API_KEY", resumed["env_keys"])
 
     async def test_stdio_keeps_catalog_jobs_and_sessions_in_startup_root(self):
         legacy = self.tmp / ".claude" / "ai-crew"

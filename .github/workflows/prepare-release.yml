@@ -128,12 +128,12 @@ jobs:
           fi
 
           cat > "$RUNNER_TEMP/release-notes.md" <<NOTES
-          ## Install / 安装
+          ## Install
 
           - **Claude Desktop:** Install \`$ARCHIVE\` using the MCPB extension installer. The extension uses \`uv\` to start.
           - **Claude Code and Codex:** Follow the [source installation guide](https://github.com/$GH_REPO/blob/$TAG/README.md).
 
-          Compare the bundle's SHA-256 with \`SHA256SUMS\` before installing. 安装前可用 \`SHA256SUMS\` 核对文件。
+          Compare the bundle's SHA-256 with \`SHA256SUMS\` before installing.
           NOTES
           gh release create "$TAG" "$ARCHIVE" SHA256SUMS \
             --verify-tag --draft --title "CLI Agent Runner $TAG" \

@@ -4,7 +4,7 @@ CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to local 
 
 ## Installation
 
-For any macOS host that can start a local stdio MCP server, use the locked, read-only package. It includes setup for Antigravity, CodeBuddy Code, WorkBuddy, and Doubao Work, plus a sample task you can use to check the connection. [Local MCP installation](https://github.com/wangtao9090/cli-agent-runner/blob/main/packaging/HOSTS.md)
+For any macOS host that can start a local stdio MCP server, use the locked, read-only package. It includes setup for Antigravity, CodeBuddy Code, WorkBuddy, Doubao Work, and DeepSeek Harness, plus a sample task you can use to check the connection. [Local MCP installation](https://github.com/wangtao9090/cli-agent-runner/blob/main/packaging/HOSTS.md)
 
 WorkBuddy Desktop 5.12.3 and Doubao Work 2.38.20 were tested on macOS with the `plugins-v0.8.2` package and a signed-in Codex CLI. Both dispatched a real read-only background task, retrieved its result by job ID, and continued it using the same session ID.
 
@@ -65,7 +65,7 @@ For a real run, install and sign in to the CLI you want to use, then try the rea
 
 ## Experimental CLIs
 
-These six adapters are **untested with real accounts**. They are available in the ordinary server and require explicit `mode: "read"` for new jobs. Install and authenticate with the selected CLI before using it. They can return a native session ID for follow-ups after successful runs.
+These adapters are **untested with real accounts**. They are available in the ordinary server and require explicit `mode: "read"` for new jobs. Install and authenticate with the selected CLI before using it. They can return a native session ID for follow-ups after successful runs.
 
 | Agent ID | CLI executable | Account setup or model selection |
 | --- | --- | --- |
@@ -75,6 +75,9 @@ These six adapters are **untested with real accounts**. They are available in th
 | `opencode` | `opencode` | Use a stable OpenCode 2.x version starting at 2.2.6. Model IDs use `provider/model`. |
 | `kiro` | `kiro-cli` | Use a stable Kiro CLI 3.x version starting at 3.9.0. Sign in with `KIRO_HOME` set to `<runner data directory>/profiles/kiro` for the dedicated profile. |
 | `grok` | `grok` | Use the current Grok Build CLI. Sign in with `GROK_HOME` set to `<runner data directory>/profiles/grok`, or supply `XAI_API_KEY` to the ordinary server. |
+| `deepseek` | `dsh` | Use DeepSeek Harness `0.2.3-alpha.4` with Node 24.22.3+ in the 24.x line or Node 26.13.1+. Supply `DEEPSEEK_API_KEY` to the ordinary server. Omit task-level `model` and `effort` to use the headless profile's defaults. |
+
+Install the supported Harness release with `npm install -g @deepseek-ai/dsh@0.2.3-alpha.4`. DeepSeek Harness uses a dedicated headless profile under `<runner data directory>/profiles/deepseek`. Set the API key in the server's launch environment and use a working directory without a `.env` file. Read-only jobs block task file writes. The native file tools can read files outside the working directory.
 
 `agent_models` marks these entries with `account_tested: false`. A CLI-reported list describes the scope in its `coverage` field. An unknown list leaves model selection to the installed CLI.
 
@@ -149,7 +152,7 @@ Omitting `refresh` reads the cache. If a refresh fails, the server keeps the las
 | --- | --- |
 | `CLI_AGENT_RUNNER_DATA_DIR` | Local path for jobs, logs, registered sessions, and the catalog cache. New installations default to `~/.claude/cli-agent-runner`. |
 | `CLI_AGENT_RUNNER_TIMEOUT` | Maximum runtime for a job, in seconds. Defaults to 3600. |
-| `CODEX_BIN`, `COPILOT_BIN`, `AGY_BIN`, `DOUBAO_BIN`, `CLAUDE_BIN`, `CODEBUDDY_BIN`, `QWEN_BIN`, `KIMI_BIN`, `TRAE_BIN`, `OPENCODE_BIN`, `KIRO_BIN`, `GROK_BIN` | Overrides the executable found on `PATH` for the corresponding CLI. |
+| `CODEX_BIN`, `COPILOT_BIN`, `AGY_BIN`, `DOUBAO_BIN`, `CLAUDE_BIN`, `CODEBUDDY_BIN`, `QWEN_BIN`, `KIMI_BIN`, `TRAE_BIN`, `OPENCODE_BIN`, `KIRO_BIN`, `GROK_BIN`, `DSH_BIN` | Overrides the executable found on `PATH` for the corresponding CLI. |
 
 The server expands `~` in custom data paths and uses the same resolved path for jobs and the catalog. For upgrades, the old variables `AI_CREW_DATA_DIR` and `AI_CREW_TIMEOUT` are used when their corresponding new variables are unset or empty. With no overrides, an existing `~/.claude/ai-crew` directory is used until `~/.claude/cli-agent-runner` exists.
 

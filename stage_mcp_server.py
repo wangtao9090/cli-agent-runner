@@ -11,7 +11,7 @@ SERVER_FILES = (
 )
 ADAPTERS = (
     "__init__", "acp", "antigravity", "claude", "codebuddy", "codex", "common",
-    "copilot", "doubao", "doubao_acp", "grok", "kimi", "kimi_acp",
+    "copilot", "deepseek", "doubao", "doubao_acp", "grok", "kimi", "kimi_acp",
     "kiro", "kiro_acp", "native_profile", "opencode", "opencode_resume", "qwen", "trae",
 )
 

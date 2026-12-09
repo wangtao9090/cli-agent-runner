@@ -14,7 +14,7 @@ PACKAGING = ROOT / "packaging"
 PLUGIN_NAME = "cli-agent-runner"
 MARKETPLACE_NAME = "cli-agent-runner-local"
 REPOSITORY = "wangtao9090/cli-agent-runner"
-GUIDES = ("README.md", "PRIVACY.md", "HOSTS.md", "HOSTS.zh-CN.md")
+GUIDES = ("README.md", "PRIVACY.md", "HOSTS.md")
 
 
 def write_json(path: Path, data: dict) -> None:

@@ -24,7 +24,7 @@ codex plugin add cli-agent-runner@cli-agent-runner-local
 
 You can also use the current versioned tag to pin both installs. [GitHub installation guide](https://github.com/wangtao9090/cli-agent-runner/tree/plugin-distribution)
 
-For Antigravity, CodeBuddy Code, WorkBuddy, Doubao Work, and other macOS hosts that support a local MCP process, use the same read-only server over stdio. [Local MCP installation](HOSTS.md)
+For Antigravity, CodeBuddy Code, WorkBuddy, Doubao Work, DeepSeek Harness, and other macOS hosts that support a local MCP process, use the same read-only server over stdio. [Local MCP installation](HOSTS.md)
 
 WorkBuddy Desktop 5.12.3 and Doubao Work 2.38.20 both completed a real read-only Codex CLI task on macOS. Each host dispatched the task, retrieved it by job ID, and resumed the same session with `plugins-v0.8.2`. [Validation steps](HOSTS.md#check-that-it-works)
 

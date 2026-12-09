@@ -14,6 +14,7 @@ ACCOUNT_UNTESTED = {
     "opencode": "OpenCode",
     "kiro": "Kiro CLI",
     "grok": "Grok Build",
+    "deepseek": "DeepSeek Harness",
 }
 
 DISPLAY_NAMES = {
