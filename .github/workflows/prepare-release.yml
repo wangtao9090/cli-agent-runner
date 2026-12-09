@@ -36,12 +36,19 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.11'
-      - name: Run offline tests and demo
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.10.9'
+          require-checksums: true
+      - name: Verify Python dependencies and run offline tests and demo
         run: |
           set -euo pipefail
-          python -m pip install -r requirements.txt
-          python -m unittest discover -s tests -q
-          python examples/offline_demo.py
+          uv lock --check
+          uv export --format requirements-txt --locked --no-dev --no-emit-project \
+            --no-hashes --no-header --no-annotate > "$RUNNER_TEMP/requirements.txt"
+          diff -u requirements.txt "$RUNNER_TEMP/requirements.txt"
+          uv run --locked --python 3.11 python -m unittest discover -s tests -q
+          uv run --locked --python 3.11 python examples/offline_demo.py
       - name: Verify the committed MCPB and generate its checksum
         id: package
         env:
@@ -51,8 +58,8 @@ jobs:
           archive="cli-agent-runner-${TAG#v}.mcpb"
           mkdir -p "$RUNNER_TEMP/release"
           cp "dist/$archive" "$RUNNER_TEMP/release/$archive"
-          bash build-mcpb.sh
-          python - "$RUNNER_TEMP/release/$archive" "dist/$archive" "${TAG#v}" <<'PY'
+          bash build-mcpb.sh "$RUNNER_TEMP/rebuilt"
+          python - "$RUNNER_TEMP/release/$archive" "$RUNNER_TEMP/rebuilt/$archive" "${TAG#v}" <<'PY'
           import json
           import sys
           from zipfile import ZipFile
