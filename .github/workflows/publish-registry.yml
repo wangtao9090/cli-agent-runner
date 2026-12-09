@@ -56,8 +56,8 @@ jobs:
 
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern "$bundle" --pattern SHA256SUMS
-          gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
-            "repos/$GITHUB_REPOSITORY/contents/dist/$bundle" -f ref="$RELEASE_TAG" > tagged.mcpb
+          curl --fail --location --silent --show-error --retry 3 --output tagged.mcpb \
+            "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/tags/$RELEASE_TAG/dist/$bundle"
           cmp "$bundle" tagged.mcpb
           bundle_sha="$(sha256sum "$bundle" | cut -d ' ' -f 1)"
           grep -Fxq "$bundle_sha  $bundle" SHA256SUMS
