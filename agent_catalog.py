@@ -17,6 +17,7 @@ from pathlib import Path
 
 from agent_adapters.common import effort_name, model_name
 from agent_types import AdapterError
+from cli_env import resolve_data_dir
 from agent_probes import CLIS, CatalogSnapshot, ProbeError, cli_version, probe_catalog
 
 
@@ -69,7 +70,7 @@ def _valid_entry(cli, entry):
 class Catalog:
     def __init__(self, data_dir=None, *, probe=probe_catalog, version=cli_version,
                  monotonic=time.monotonic, sleep=asyncio.sleep):
-        self.root = Path(data_dir or os.environ.get('AI_CREW_DATA_DIR') or Path.home() / '.claude' / 'ai-crew')
+        self.root = resolve_data_dir(data_dir)
         self.path = self.root / 'catalog.json'
         self._probe = probe
         self._version = version

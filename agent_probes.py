@@ -318,7 +318,7 @@ def _json_document(text):
 
 
 def cli_version(cli, *, timeout=6, stop=None):
-    with tempfile.TemporaryDirectory(prefix='ai-crew-version-') as cwd:
+    with tempfile.TemporaryDirectory(prefix='cli-agent-runner-version-') as cwd:
         cmd = _Commands(cli, cwd, timeout, stop)
         try:
             text = cmd.run('--version')
@@ -332,7 +332,7 @@ def cli_version(cli, *, timeout=6, stop=None):
 def probe_catalog(cli, *, allow_fallback=True, timeout=30, stop=None):
     if cli not in CLIS:
         raise ProbeError('不支持的 CLI')
-    with tempfile.TemporaryDirectory(prefix='ai-crew-models-') as cwd:
+    with tempfile.TemporaryDirectory(prefix='cli-agent-runner-models-') as cwd:
         cmd = _Commands(cli, cwd, timeout, stop)
         try:
             if cli == 'codex':

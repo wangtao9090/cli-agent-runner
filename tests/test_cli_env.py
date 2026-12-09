@@ -1,11 +1,43 @@
-"""cli_env 的测试：补全 PATH、查找命令。"""
+"""cli_env 的测试：数据目录、补全 PATH、查找命令。"""
 import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import helpers  # noqa: F401  （副作用：把仓库根目录加进 sys.path）
 import cli_env
+
+
+class DataDirTests(unittest.TestCase):
+    def test_explicit_path_then_new_and_legacy_environment(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "HOME": tmp,
+            "CLI_AGENT_RUNNER_DATA_DIR": "~/new env",
+            "AI_CREW_DATA_DIR": "~/old env",
+        }):
+            home = Path(tmp).resolve()
+            self.assertEqual(cli_env.resolve_data_dir(Path("~/explicit")), home / "explicit")
+            self.assertEqual(cli_env.resolve_data_dir(), home / "new env")
+            os.environ["CLI_AGENT_RUNNER_DATA_DIR"] = ""
+            self.assertEqual(cli_env.resolve_data_dir(), home / "old env")
+
+    def test_defaults_choose_existing_legacy_only_until_new_directory_exists(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "HOME": tmp,
+            "CLI_AGENT_RUNNER_DATA_DIR": "",
+            "AI_CREW_DATA_DIR": "",
+        }):
+            parent = Path(tmp).resolve() / ".claude"
+            current = parent / "cli-agent-runner"
+            legacy = parent / "ai-crew"
+            self.assertEqual(cli_env.resolve_data_dir(), current)
+            self.assertFalse(parent.exists())
+            legacy.mkdir(parents=True)
+            self.assertEqual(cli_env.resolve_data_dir(), legacy)
+            self.assertFalse(current.exists())
+            current.mkdir()
+            self.assertEqual(cli_env.resolve_data_dir(), current)
 
 
 class NormalizedPathTests(unittest.TestCase):

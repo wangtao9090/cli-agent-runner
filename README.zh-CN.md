@@ -20,9 +20,9 @@ codex mcp add cli-agent-runner -- "$repo/.venv/bin/python" "$repo/server.py"
 
 从 0.6.x 的 `ai-crew` 升级时，将 Claude Code 和 Codex 中已有的注册键改为 `cli-agent-runner`，沿用启动命令、仓库路径和原有环境变量。项目权限中使用完整工具名的条目也要同步改名，例如 Claude Code 的 `mcp__cli-agent-runner__agent` 和 `mcp__cli-agent-runner__agent_models`。重开客户端会话后即可使用新名称。
 
-沿用同一个 `AI_CREW_DATA_DIR`（默认 `~/.claude/ai-crew`）时，可用原任务号继续查询任务，也可用原 CLI、会话号和有效工作目录续聊。
+升级时沿用同一个数据目录，即可用原任务号查询任务，并用原 CLI、会话号和有效工作目录续聊。
 
-Claude 桌面端可安装 `dist/cli-agent-runner-0.7.1.mcpb`。已安装 `ai-crew` 扩展时，先停用旧扩展，再安装新版。扩展使用 uv 管理 Python 依赖，入口和依赖声明包含在包内。
+Claude 桌面端可安装 [`cli-agent-runner-0.8.0.mcpb`](dist/cli-agent-runner-0.8.0.mcpb)。已安装 `ai-crew` 扩展时，先停用旧扩展，再安装新版。扩展使用 uv 管理 Python 依赖，入口和依赖声明包含在包内。
 
 用 `bash build-mcpb.sh` 重新打包。用 `.venv/bin/python -m unittest discover -s tests -v` 运行离线测试。
 
@@ -95,10 +95,12 @@ CLI 返回真实会话号时，可用相同 `cli`、返回的有效 `cwd`、`ses
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `AI_CREW_DATA_DIR` | 任务、日志、会话登记和目录缓存的本机位置，默认 `~/.claude/ai-crew` |
-| `AI_CREW_TIMEOUT` | 每个任务的最长执行秒数，默认 3600 |
+| `CLI_AGENT_RUNNER_DATA_DIR` | 任务、日志、会话登记和目录缓存的本机位置。新装默认 `~/.claude/cli-agent-runner` |
+| `CLI_AGENT_RUNNER_TIMEOUT` | 每个任务的最长执行秒数，默认 3600 |
 | `CODEX_BIN`、`COPILOT_BIN`、`AGY_BIN`、`DOUBAO_BIN`、`CLAUDE_BIN`、`CODEBUDDY_BIN` | 按需覆盖 PATH 中的可执行文件 |
 
-这两个 `AI_CREW_*` 变量和默认目录沿用旧名称，以便现有安装继续读写原有数据。自定义 `AI_CREW_DATA_DIR` 时请使用绝对路径。
+自定义数据路径中的 `~` 会展开，任务和模型目录使用同一个解析后的路径。升级时，若新变量未设或为空，仍可读取对应的旧变量 `AI_CREW_DATA_DIR` 和 `AI_CREW_TIMEOUT`。未配置数据目录时，已有的 `~/.claude/ai-crew` 会继续使用，直到 `~/.claude/cli-agent-runner` 存在。
+
+迁移默认目录前，先停止各客户端的 MCP 服务并备份旧目录。确认目标目录不存在后，将旧目录改名为 `~/.claude/cli-agent-runner`。如果旧目录内仍有要保留的任务工作树或会话工作目录，请保留原路径，通过 `CLI_AGENT_RUNNER_DATA_DIR` 指定该路径，以便继续使用原工作目录。
 
 Claude Code 与 Codex 的 MCP 服务各自运行。两边使用同一数据目录时，共享任务记录、会话登记和模型目录缓存。

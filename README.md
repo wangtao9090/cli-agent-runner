@@ -1,6 +1,6 @@
 # CLI Agent Runner
 
-English | [简体中文](https://github.com/wangtao9090/cli-agent-runner/blob/main/README.zh-CN.md)
+English | [简体中文](README.zh-CN.md)
 
 CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to local instances of Codex, Copilot, Antigravity, Doubao, Claude Code, or CodeBuddy. The caller chooses the CLI, model, and reasoning effort, then decides how to verify and use the result.
 
@@ -20,9 +20,9 @@ codex mcp add cli-agent-runner -- "$repo/.venv/bin/python" "$repo/server.py"
 
 When upgrading from `ai-crew` 0.6.x, rename the existing server registration in Claude Code and Codex to `cli-agent-runner`. Reuse your launch command, checkout path, and environment variables. Update any project permissions that refer to the full tool names. In Claude Code, these are `mcp__cli-agent-runner__agent` and `mcp__cli-agent-runner__agent_models`. Open a new client session to load the renamed server.
 
-When you reuse the same `AI_CREW_DATA_DIR` (default `~/.claude/ai-crew`), existing job IDs still work. You can resume a previous session with the original CLI, session ID, and effective working directory.
+Reuse your data directory across an upgrade to keep existing job IDs and sessions. You can resume with the original CLI, session ID, and effective working directory.
 
-For Claude Desktop, install [`cli-agent-runner-0.7.1.mcpb`](dist/cli-agent-runner-0.7.1.mcpb). If you have the `ai-crew` extension installed, disable it before installing the new one. The bundle includes the entry point and the Python dependencies that uv installs.
+For Claude Desktop, install [`cli-agent-runner-0.8.0.mcpb`](dist/cli-agent-runner-0.8.0.mcpb). If you have the `ai-crew` extension installed, disable it before installing the new one. The bundle includes the entry point and the Python dependencies that uv installs.
 
 Run `bash build-mcpb.sh` to rebuild the package and `.venv/bin/python -m unittest discover -s tests -v` to run the offline tests.
 
@@ -95,10 +95,12 @@ Omitting `refresh` reads the cache. If a refresh fails, the server keeps the las
 
 | Environment variable | Purpose |
 | --- | --- |
-| `AI_CREW_DATA_DIR` | Local path for jobs, logs, registered sessions, and the catalog cache. Defaults to `~/.claude/ai-crew`. |
-| `AI_CREW_TIMEOUT` | Maximum runtime for a job, in seconds. Defaults to 3600. |
+| `CLI_AGENT_RUNNER_DATA_DIR` | Local path for jobs, logs, registered sessions, and the catalog cache. New installations default to `~/.claude/cli-agent-runner`. |
+| `CLI_AGENT_RUNNER_TIMEOUT` | Maximum runtime for a job, in seconds. Defaults to 3600. |
 | `CODEX_BIN`, `COPILOT_BIN`, `AGY_BIN`, `DOUBAO_BIN`, `CLAUDE_BIN`, `CODEBUDDY_BIN` | Overrides the executable found on `PATH` for the corresponding CLI. |
 
-The two `AI_CREW_*` variable names and the default directory are retained so existing installations can keep using their data. Use an absolute path when setting `AI_CREW_DATA_DIR`.
+The server expands `~` in custom data paths and uses the same resolved path for jobs and the catalog. For upgrades, the old variables `AI_CREW_DATA_DIR` and `AI_CREW_TIMEOUT` are used when their corresponding new variables are unset or empty. With no overrides, an existing `~/.claude/ai-crew` directory is used until `~/.claude/cli-agent-runner` exists.
+
+To migrate the default directory, stop the MCP server in each client, back up the old directory, and rename it to `~/.claude/cli-agent-runner` when the destination does not exist. If any retained job worktree or session working directory is inside the old directory, keep that path and configure it with `CLI_AGENT_RUNNER_DATA_DIR` to preserve the working directory.
 
 Claude Code and Codex each run their own MCP server process. If both use the same data directory, they share job records, registered sessions, and the model catalog cache.

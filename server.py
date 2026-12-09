@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from contextlib import suppress
 from typing import Any
 
@@ -15,6 +16,7 @@ from mcp.server.stdio import stdio_server
 import agent_runner
 from agent_adapters import CLI_NAMES
 from agent_catalog import Catalog
+from cli_env import DATA_DIR_ENV
 
 app = Server("cli-agent-runner")
 catalog = Catalog()
@@ -123,6 +125,8 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
 
 
 async def main() -> None:
+    # 任务、会话和写锁沿用本次启动时目录缓存选定的物理根。
+    os.environ[DATA_DIR_ENV] = str(catalog.root)
     refresh = asyncio.create_task(catalog.run_periodic())
     try:
         async with stdio_server() as (read, write):

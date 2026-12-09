@@ -21,6 +21,7 @@ import agent_runtime as core
 from agent_adapters import get_adapter
 from agent_job_io import Redactor, child_env, execute, identity, matches, orphan_tracker
 from agent_types import LaunchSpec, Request
+from cli_env import DATA_DIR_ENV, resolve_data_dir
 
 _ID = re.compile(r"ag-\d{8}-\d{6}-[a-f0-9]{6}")
 CANCEL_GRACE_SEC = 12
@@ -33,7 +34,7 @@ _MODE = {
 
 
 def data_dir():
-    return Path(os.environ.get("AI_CREW_DATA_DIR") or Path.home() / ".claude" / "ai-crew").expanduser().resolve()
+    return resolve_data_dir()
 
 
 def new_job_id():
@@ -181,7 +182,8 @@ def _release(top, job_id):
 
 def _timeout():
     try:
-        value = int(os.environ.get("AI_CREW_TIMEOUT", "3600"))
+        raw = os.environ.get("CLI_AGENT_RUNNER_TIMEOUT") or os.environ.get("AI_CREW_TIMEOUT", "3600")
+        value = int(raw)
     except ValueError:
         value = 3600
     return value if value > 0 else 3600
@@ -258,7 +260,8 @@ def start(request: Request, *, worktree: bool = False, notices: tuple[str, ...] 
                    "env_keys": spec.env_keys, "env_overrides": spec.env_overrides}
         # 监督进程仅继承运行所需环境。任务书和完整启动参数经匿名管道交接。
         # 重试要从同一可执行文件构造命令，也只放行这个 CLI 的路径覆盖。
-        env["AI_CREW_DATA_DIR"] = str(data_dir())
+        # 使用本次已分配的 <数据根>/jobs/<任务号>，避免监督者重新选择默认目录。
+        env[DATA_DIR_ENV] = str(directory.parent.parent)
         for name in ("AGY_BIN", "ANTIGRAVITY_BIN"):
             if req.cli == "antigravity" and name in os.environ:
                 env[name] = os.environ[name]

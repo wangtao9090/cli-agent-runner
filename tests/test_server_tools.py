@@ -63,12 +63,15 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
             sleep=task_sleep,
         )
 
-    async def with_session(self, body):
-        inherited = {k: v for k, v in os.environ.items() if not k.startswith("AI_CREW_")}
+    async def with_session(self, body, *, default_data_dir=False):
+        inherited = {k: v for k, v in os.environ.items() if not k.startswith(("CLI_AGENT_RUNNER_", "AI_CREW_"))}
         env = {**inherited, **{k: str(v) for k, v in self.bins.items()},
-               "AI_CREW_DATA_DIR": str(self.tmp / "state"),
                "CODEX_HOME": str(self.tmp / "codex-home")}
-        root = Path(os.environ.get("AI_CREW_TEST_SERVER_DIR", ROOT))
+        if default_data_dir:
+            env["HOME"] = str(self.tmp)
+        else:
+            env["CLI_AGENT_RUNNER_DATA_DIR"] = str(self.tmp / "state")
+        root = Path(os.environ.get("CLI_AGENT_RUNNER_TEST_SERVER_DIR", ROOT))
         params = StdioServerParameters(command=sys.executable, args=[str(root / "server.py")], env=env)
 
         async def run():
@@ -94,6 +97,26 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(schema["cli"]["enum"]), CLI_NAMES)
         self.assertIn("full", actual["agent"].description)
         self.assertNotIn("default", schema["mode"])
+
+    async def test_stdio_keeps_catalog_jobs_and_sessions_in_startup_root(self):
+        legacy = self.tmp / ".claude" / "ai-crew"
+        legacy.mkdir(parents=True)
+        current = legacy.with_name("cli-agent-runner")
+
+        async def body(session):
+            current.mkdir()  # 模拟启动后另一进程创建新默认目录。
+            await session.call_tool("agent_models", {"cli": "codex", "refresh": True})
+            result = await session.call_tool("agent", {
+                "cli": "codex", "prompt": "读取工作目录", "mode": "read", "cwd": str(self.repo), "wait_sec": 10,
+            })
+            self.assertIn("✅ Codex 完成", self.text(result))
+            return re.search(r"任务号：(ag-[\w-]+)", self.text(result)).group(1)
+
+        job = await self.with_session(body, default_data_dir=True)
+        self.assertTrue((legacy / "catalog.json").is_file())
+        self.assertTrue((legacy / "jobs" / job / "result.json").is_file())
+        self.assertIn(SESSION, json.loads((legacy / "sessions.json").read_text())["codex"])
+        self.assertEqual(list(current.iterdir()), [])
 
     async def test_stdio_codex_new_default_full_outside_git(self):
         folder = self.tmp / "ordinary"

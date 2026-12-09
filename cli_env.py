@@ -1,4 +1,4 @@
-"""查找命令行工具、补全 PATH。
+"""解析共享数据目录、查找命令行工具、补全 PATH。
 
 桌面应用启动的 MCP 服务拿到的 PATH 往往只有系统目录，
 按名字去找 codex、agy 这类装在用户目录或 Homebrew 下的命令会找不到。
@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 import shutil
 from pathlib import Path
+
+DATA_DIR_ENV = "CLI_AGENT_RUNNER_DATA_DIR"
 
 # 常见的命令安装目录。家目录在导入时现算，不写死。
 EXTRA_PATH_DIRS: tuple[str, ...] = (
@@ -30,6 +32,20 @@ _PROVIDER_ENV_KEYS = {
         "CODEBUDDY_INTERNET_ENVIRONMENT", "CODEBUDDY_CONFIG_DIR",
     ),
 }
+
+
+def resolve_data_dir(data_dir: str | Path | None = None) -> Path:
+    """返回任务和模型目录共享的绝对路径，兼容旧变量及尚未迁移的默认目录。"""
+    configured = data_dir or os.environ.get(DATA_DIR_ENV) or os.environ.get("AI_CREW_DATA_DIR")
+    if configured:
+        return Path(configured).expanduser().resolve()
+
+    parent = Path.home() / ".claude"
+    current = parent / "cli-agent-runner"
+    legacy = parent / "ai-crew"
+    if not current.exists() and legacy.is_dir():
+        return legacy.resolve()
+    return current.resolve()
 
 
 def provider_env_keys(cli: str) -> tuple[str, ...]:

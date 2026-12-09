@@ -75,6 +75,15 @@ class RefreshTests(unittest.TestCase):
             return self.ver
         self.catalog = Catalog(self.root, probe=probe, version=version, monotonic=lambda: self.clock)
 
+    def test_catalog_uses_shared_expanded_data_root(self):
+        with patch.dict(os.environ, {'HOME': str(self.root), 'CLI_AGENT_RUNNER_DATA_DIR': '~/new',
+                                     'AI_CREW_DATA_DIR': '~/old'}):
+            cat = Catalog(probe=lambda *a, **k: sample(), version=lambda *a, **k: '1')
+            cat.refresh('doubao')
+            self.assertEqual(cat.path, self.root.resolve() / 'new' / 'catalog.json')
+            self.assertTrue(cat.path.is_file())
+            self.assertFalse((self.root / 'old').exists())
+
     def test_manual_scope_version_cache_and_unknown_model(self):
         self.assertEqual(len(self.catalog.list()), len(CLIS))
         self.catalog.list('doubao', refresh=True)

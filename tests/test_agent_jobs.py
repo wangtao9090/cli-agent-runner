@@ -31,7 +31,7 @@ class JobTests(unittest.TestCase):
         self.fake = make_fake_cli(self.root / "bin", "codex")
         self.repo = make_git_repo(self.root / "repo with space")
         self.data = self.root / "data"
-        env = patch.dict(os.environ, AI_CREW_DATA_DIR=str(self.data), CODEX_BIN=str(self.fake))
+        env = patch.dict(os.environ, CLI_AGENT_RUNNER_DATA_DIR=str(self.data), CODEX_BIN=str(self.fake))
         env.start()
         self.addCleanup(env.stop)
         self.jobs = []
@@ -54,6 +54,31 @@ class JobTests(unittest.TestCase):
                 return
             time.sleep(.05)
         self.fail("条件等待超时")
+
+    def test_timeout_config_precedence_and_legacy_fallback(self):
+        for env, expected in [
+            ({}, 3600),
+            ({"AI_CREW_TIMEOUT": "23"}, 23),
+            ({"CLI_AGENT_RUNNER_TIMEOUT": "", "AI_CREW_TIMEOUT": "23"}, 23),
+            ({"CLI_AGENT_RUNNER_TIMEOUT": "17", "AI_CREW_TIMEOUT": "23"}, 17),
+            ({"CLI_AGENT_RUNNER_TIMEOUT": "invalid", "AI_CREW_TIMEOUT": "23"}, 3600),
+            ({"CLI_AGENT_RUNNER_TIMEOUT": "0"}, 3600),
+        ]:
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
+                self.assertEqual(runner._timeout(), expected)
+
+    def test_legacy_root_is_passed_to_worker_with_canonical_key(self):
+        set_behavior(self.fake, events=[{"type": "thread.started", "thread_id": "legacy-env-session"}],
+                     last_message="完成")
+        with patch.dict(os.environ, AI_CREW_DATA_DIR=str(self.data / ".." / "data")):
+            del os.environ["CLI_AGENT_RUNNER_DATA_DIR"]
+            with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as launches:
+                job = self.launch("read")
+            worker_env = next(call.kwargs["env"] for call in launches.call_args_list if "--run-job" in call.args[0])
+            self.assertEqual(worker_env.get("CLI_AGENT_RUNNER_DATA_DIR"), str(self.data))
+            self.assertNotIn("AI_CREW_DATA_DIR", worker_env)
+            self.assertEqual(runner.wait_job(job, 10)["state"], "done")
+            self.assertIn("legacy-env-session", json.loads((self.data / "sessions.json").read_text())["codex"])
 
     def test_resume_and_secret_filter(self):
         secret = "fake-opaque-credential-for-checks"
@@ -115,7 +140,7 @@ class JobTests(unittest.TestCase):
 
     def test_timeout_and_cancel_keep_side_effects(self):
         for name, seconds in [("cancelled", "30"), ("timeout", "2")]:
-            with self.subTest(name=name), patch.dict(os.environ, AI_CREW_TIMEOUT=seconds):
+            with self.subTest(name=name), patch.dict(os.environ, CLI_AGENT_RUNNER_TIMEOUT=seconds):
                 set_behavior(self.fake, sleep=20, write_files={name: "test"}, last_message="STATUS: done")
                 job_id = self.launch()
                 self.assertEqual(runner.wait_job(job_id, 0)["state"], "running")
@@ -263,7 +288,7 @@ class JobTests(unittest.TestCase):
                              "denied_actions": [{"action": "command", "display_name": "Bash"}]})
         ok = json.dumps({"status": "SUCCESS", "response": "final answer"})
         for timeout, expect_retry in [("60", False), ("75", True)]:
-            with self.subTest(timeout=timeout), patch.dict(os.environ, AGY_BIN=str(fake), AI_CREW_TIMEOUT=timeout):
+            with self.subTest(timeout=timeout), patch.dict(os.environ, AGY_BIN=str(fake), CLI_AGENT_RUNNER_TIMEOUT=timeout):
                 (fake.parent / "calls.jsonl").unlink(missing_ok=True)
                 set_behavior(fake, sequence=[{"stdout": denied}, {"stdout": ok}])
                 req = runner.resolve_request("antigravity", "original text", str(self.repo), "read", "model-one", "high")

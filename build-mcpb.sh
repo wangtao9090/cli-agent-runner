@@ -10,7 +10,9 @@ package_dir="$build_stage/package"
 mkdir -p "$package_dir/agent_adapters"
 
 cp mcpb/manifest.json "$package_dir/manifest.json"
-cp README.md requirements.txt server.py cli_env.py     agent_types.py agent_runner.py agent_job_io.py agent_catalog.py agent_probes.py     agent_runtime.py "$package_dir/"
+cp README.md README.zh-CN.md requirements.txt server.py cli_env.py \
+   agent_types.py agent_runner.py agent_job_io.py agent_catalog.py agent_probes.py \
+   agent_runtime.py "$package_dir/"
 cp agent_adapters/*.py "$package_dir/agent_adapters/"
 
 archive_name=$(python3 - "$package_dir" <<'PY'

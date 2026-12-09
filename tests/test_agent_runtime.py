@@ -50,7 +50,7 @@ class CwdTests(unittest.TestCase):
 
     def test_normalize_cwd_unknown_user_is_codex_error(self):
         with self.assertRaises(runtime.WorkspaceError) as ctx:
-            runtime.normalize_cwd("~no_such_user_ai_crew_test/project")
+            runtime.normalize_cwd("~no_such_user_cli_agent_runner_test/project")
         self.assertIn("~", str(ctx.exception))
 
 
