@@ -65,7 +65,7 @@ For a real run, install and sign in to the CLI you want to use, then try the rea
 
 ## Experimental CLIs
 
-These adapters are **untested with real accounts**. They are available in the ordinary server and require explicit `mode: "read"` for new jobs. Install and authenticate with the selected CLI before using it. They can return a native session ID for follow-ups after successful runs.
+These adapters are **untested with real accounts**. They are available in the ordinary server and require explicit `mode: "read"` or `mode: "write"` for new jobs. Install and authenticate with the selected CLI before using it. They can return a native session ID for follow-ups after successful runs.
 
 | Agent ID | CLI executable | Account setup or model selection |
 | --- | --- | --- |
@@ -77,9 +77,11 @@ These adapters are **untested with real accounts**. They are available in the or
 | `grok` | `grok` | Use the current Grok Build CLI. Sign in with `GROK_HOME` set to `<runner data directory>/profiles/grok`, or supply `XAI_API_KEY` to the ordinary server. |
 | `deepseek` | `dsh` | Use DeepSeek Harness `0.2.3-alpha.4` with Node 24.22.3+ in the 24.x line or Node 26.13.1+. Supply `DEEPSEEK_API_KEY` to the ordinary server. Omit task-level `model` and `effort` to use the headless profile's defaults. |
 
-Install the supported Harness release with `npm install -g @deepseek-ai/dsh@0.2.3-alpha.4`. DeepSeek Harness uses a dedicated headless profile under `<runner data directory>/profiles/deepseek`. Set the API key in the server's launch environment and use a working directory without a `.env` file. Read-only jobs block task file writes. The native file tools can read files outside the working directory.
+For a new Kimi or Kiro profile, submit a job in the intended mode once so the runner can create its permissions file. If the CLI asks you to sign in, authenticate under the profile path for that mode, then retry the job.
 
-`agent_models` marks these entries with `account_tested: false`. A CLI-reported list describes the scope in its `coverage` field. An unknown list leaves model selection to the installed CLI.
+Install the supported Harness release with `npm install -g @deepseek-ai/dsh@0.2.3-alpha.4`. DeepSeek Harness uses dedicated headless profiles under `<runner data directory>/profiles/deepseek` for `read` and `profiles/deepseek-write` for `write`. Set the API key in the server's launch environment and use a working directory without a `.env` file. The native file tools can read files outside the working directory.
+
+`agent_models` marks these entries with `account_tested: false`. A CLI-reported list describes the scope in its `coverage` field. An unknown list leaves model selection to the installed CLI. For Kimi and Kiro, the catalog reflects the read profile, and the separate write profile checks model and reasoning options during dispatch.
 
 ## Running and retrieving jobs
 
@@ -113,14 +115,28 @@ MCP clients can read `job_id`, `state`, `session_id`, and `orphaned` from `struc
 
 **A new job for an established adapter defaults to `full` if you omit `mode`.** This mode uses the CLI's native full-access option and may let it access the network or write outside the working directory. Define the task scope in the prompt. Commits, pushes, and deployments are up to the caller.
 
+**`write` enables editing under the selected CLI's native permissions.** Depending on the CLI and its local configuration, it may allow writes outside the working directory, command execution, or network access. The runner reports Git changes it detects within the worktree. A Git worktree provides a separate checkout. Use `read` for tasks that only need to inspect files.
+
 | CLI | `read` | `write` | `full` |
 | --- | --- | --- | --- |
 | Codex | `read-only` | `workspace-write` allows writes in the working directory and the job's private `TMPDIR`. Writes to `/tmp` are blocked and network access is disabled by default. | `danger-full-access` |
-| Copilot | Native read-only tool list | Native sandbox with working and temporary directory restrictions | `--allow-all` |
-| Antigravity | `plan`. Certain tool denials can trigger one retry for a text-only result within the original time limit. | `accept-edits` and the native sandbox. Startup arguments have been checked. Restrictions on writes outside the repository still need end-to-end verification. | `--dangerously-skip-permissions` |
-| Doubao | Native ACP approvals allow reads and deny writes and command execution. | The current version cannot confine writes to the repository. Requests are rejected before launch. | Native full-access options |
+| Copilot | Native read-only tool list | Native sandbox with automatic tool approval. Locally configured MCP tools can remain available. | `--allow-all` |
+| Antigravity | `plan`. Certain tool denials can trigger one retry for a text-only result within the original time limit. | `accept-edits` and the native terminal sandbox. File tools follow the CLI's workspace permissions. | `--dangerously-skip-permissions` |
+| Doubao | Native ACP approvals allow reads and deny writes and command execution. | Native ACP approves reads and file edits once per request. Shell approvals are disabled. | Native full-access options |
 | Claude Code | Safe Mode, native read-only tool list, and non-interactive permission handling | Safe Mode, `acceptEdits`, and the native command sandbox. Sandbox initialization was confirmed. A previous write test was blocked by the quota limit. | `--dangerously-skip-permissions` |
-| CodeBuddy | Disables user settings and MCP servers and provides native read-only file tools. | The current editing tool can write outside the repository. Requests are rejected before launch. | `--permission-mode bypassPermissions` |
+| CodeBuddy | Disables user settings and MCP servers and provides native read-only file tools. | `acceptEdits` with an explicit file-editing tool list. Shell tools are disabled. | `--permission-mode bypassPermissions` |
+
+The experimental adapters use these native editing policies. Their `write` paths, and the newly enabled Doubao and CodeBuddy paths, still need real-account verification.
+
+| CLI | `write` |
+| --- | --- |
+| Qwen Code | Safe Mode with `auto-edit` and the native sandbox. Shell tools are excluded. |
+| Kimi Code | ACP approves file edits within the working directory. Sign in with `KIMI_CODE_HOME` set to `<runner data directory>/profiles/kimi-write`. |
+| TRAE CLI | `workspace-write` with the native `:workspace` permission preset. |
+| OpenCode | A dedicated agent allows native edit tools and denies external-directory access, shell tools, and extensions. |
+| Kiro CLI | ACP applies the native workspace editing policy. Sign in with `KIRO_HOME` set to `<runner data directory>/profiles/kiro-write`. |
+| Grok Build | The native `workspace` sandbox with the `search_replace` editing tool. Shell tools are disabled. |
+| DeepSeek Harness | The native `workspace-write` permission mode with file-editing tools. Shell tools and MCP are disabled. |
 
 Each CLI is subject to its account and organization policies.
 

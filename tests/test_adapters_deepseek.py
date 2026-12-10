@@ -1,4 +1,4 @@
-"""用离线事件和假二进制验证 DeepSeek Harness 的只读启动及续聊。"""
+"""用离线事件和假二进制验证 DeepSeek Harness 的权限档和续聊。"""
 from __future__ import annotations
 
 import json
@@ -98,15 +98,32 @@ class DeepSeekAdapterTests(unittest.TestCase):
         })
 
     def test_refuses_unsupported_modes_overrides_and_implicit_credentials(self):
-        for mode in ("write", "full"):
-            with self.subTest(mode=mode), self.assertRaisesRegex(AdapterError, "仅支持 read"):
-                self.launch(mode=mode)
+        with self.assertRaisesRegex(AdapterError, "仅支持 read 和 write"):
+            self.launch(mode="full")
         for option in ({"model": "deepseek-flash"}, {"effort": "high"}):
             with self.subTest(option=option), self.assertRaisesRegex(AdapterError, "不能在派发时指定"):
                 self.launch(**option)
         with patch.dict(os.environ, {"DEEPSEEK_API_KEY": " "}), self.assertRaisesRegex(AdapterError, "DEEPSEEK_API_KEY"):
             self.launch()
         self.assertFalse(self.home.exists())
+
+    def test_write_enables_native_file_edits_in_a_separate_profile(self):
+        read = self.launch()
+        write = self.launch(mode="write")
+        resumed = self.launch(mode="write", session="session-native-01")
+        self.assertEqual(read.env_overrides["DSH_PERMISSION_MODE"], "read-only")
+        self.assertEqual(write.env_overrides["DSH_PERMISSION_MODE"], "workspace-write")
+        self.assertEqual(write.env_overrides["DSH_HOME"], str(self.home.with_name("deepseek-write")))
+        self.assertEqual(resumed.env_overrides, write.env_overrides)
+        self.assertEqual(resumed.argv, [*write.argv[:-1], "--session-id", "session-native-01", "-"])
+        for spec, permission, enabled in ((read, "read-only", False), (write, "workspace-write", True)):
+            with self.subTest(permission=permission):
+                self.assertEqual(spec.argv[spec.argv.index("--permission-mode") + 1], permission)
+                overlay = Path(spec.argv[spec.argv.index("--patch") + 1])
+                rows = {row["id"]: row for row in json.loads(overlay.read_text())}
+                self.assertEqual(rows["tool-fs"]["config"], dict(readImage=False, write=enabled, edit=enabled, applyPatch=enabled))
+                self.assertTrue(rows["tool-bash"]["disabled"])
+                self.assertTrue(rows["mcp-resources"]["disabled"])
 
     def test_refuses_project_and_profile_overrides(self):
         self.launch()

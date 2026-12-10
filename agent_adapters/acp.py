@@ -1,4 +1,4 @@
-"""在监督进程内处理单个 ACP 只读回合。"""
+"""在监督进程内处理单个 ACP 回合。"""
 from __future__ import annotations
 
 import argparse
@@ -44,9 +44,11 @@ class AcpClient:
             raise AcpError(f"{self.display_name} 未协商到支持的 ACP 协议版本")
         return result
 
-    def open_session(self, cwd: str | Path, session: str | None, capabilities: dict) -> dict:
+    def open_session(self, cwd: str | Path, session: str | None, capabilities: dict, *, metadata: dict | None = None) -> dict:
         self.cwd = Path(cwd).resolve()
         params = {"cwd": str(self.cwd), "mcpServers": []}
+        if metadata is not None:
+            params["_meta"] = metadata
         if session is not None:
             if not isinstance(capabilities, dict) or capabilities.get("loadSession") is not True:
                 raise AcpError(f"当前 {self.display_name} ACP 不支持按会话号续聊")
@@ -231,7 +233,8 @@ def worker_main(run: Callable[..., tuple[dict, int]], description: str) -> int:
     parser.add_argument("--model")
     parser.add_argument("--effort")
     parser.add_argument("--session")
+    parser.add_argument("--mode", choices=("read", "write"), default="read")
     args = parser.parse_args()
-    result, status = run(args.binary, args.model, args.effort, args.session, sys.stdin.read())
+    result, status = run(args.binary, args.model, args.effort, args.session, sys.stdin.read(), mode=args.mode)
     print(json.dumps(result, ensure_ascii=False), flush=True)
     return status

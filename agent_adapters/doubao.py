@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from agent_types import AdapterError, CliResult, LaunchSpec, Request
+from agent_types import CliResult, LaunchSpec, Request
 from cli_env import provider_env_keys
 
 from .common import executable, parse_result_event, validate
@@ -14,12 +14,12 @@ display_name = "豆包"
 
 def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     validate(request)
-    if request.mode == "write":
-        raise AdapterError("豆包的 write 档暂不可用：CLI 的写入权限模式无法限制工作目录外的写入")
     binary = executable("doubao", "DOUBAO_BIN")
-    if request.mode == "read":
+    if request.mode in ("read", "write"):
         worker = Path(__file__).with_name("doubao_acp.py").resolve()
         argv = [sys.executable, str(worker), binary]
+        if request.mode == "write":
+            argv.append("--allow-edits")
     else:
         argv = [binary, "-C", str(request.cwd), "--output-format", "json",
                 "--dangerously-bypass-approvals-and-sandbox"]
@@ -28,7 +28,7 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     if request.effort is not None:
         argv += ["--effort", request.effort]
     if request.session is not None:
-        argv += ["--session" if request.mode == "read" else "--resume", request.session]
+        argv += ["--resume" if request.mode == "full" else "--session", request.session]
     if request.mode == "full":
         argv += ["-p", "-"]
     return LaunchSpec(argv, request.prompt.encode("utf-8"), provider_env_keys("doubao"), {})

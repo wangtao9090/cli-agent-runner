@@ -1,4 +1,4 @@
-"""TRAE CLI 2.0 的非交互只读派发。"""
+"""TRAE CLI 2.0 的非交互任务与续聊。"""
 from __future__ import annotations
 
 import json
@@ -16,8 +16,9 @@ display_name = "TRAE CLI"
 
 def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     validate(request)
-    if request.mode != "read":
-        raise AdapterError("TRAE CLI 目前仅支持 read；写入权限还未实测")
+    if request.mode == "full":
+        raise AdapterError("TRAE CLI 实验适配仅支持 read 和 write")
+    sandbox, preset = ("workspace-write", ":workspace") if request.mode == "write" else ("read-only", ":read-only")
     argv = [executable("traecli", "TRAE_BIN"), "exec"]
     if request.session is not None:
         argv.append("resume")
@@ -28,12 +29,12 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     )
     argv += [
         "--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
-        "-c", 'approval_policy="never"', "-c", 'default_permissions=":read-only"',
-        "-c", 'sandbox_mode="read-only"', "-c", "projects={" + projects + "}",
+        "-c", 'approval_policy="never"', "-c", f'default_permissions="{preset}"',
+        "-c", f'sandbox_mode="{sandbox}"', "-c", "projects={" + projects + "}",
         "-c", "mcp_servers={}", "--disable", "hooks", "--disable", "plugins",
     ]
     if request.session is None:
-        argv += ["--sandbox", "read-only", "--color", "never"]
+        argv += ["--sandbox", sandbox, "--color", "never"]
     if request.model is not None:
         argv += ["-c", f"model={json.dumps(request.model, ensure_ascii=False)}"]
     if request.effort is not None:

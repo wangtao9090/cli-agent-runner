@@ -138,6 +138,21 @@ class RefreshTests(unittest.TestCase):
         self.catalog.list(refresh=True)
         self.assertCountEqual(self.calls[-len(CLIS):], CLIS)
 
+    def test_write_profiles_defer_model_availability_to_their_own_cli_session(self):
+        for cli in ('kimi', 'kiro'):
+            with self.subTest(cli=cli):
+                self.catalog.refresh(cli)
+                with self.assertRaises(CatalogError):
+                    self.catalog.validate(request(cli, 'alpha', 'other-effort'))
+                probes = len(self.calls)
+                write = Request(cli, 'Test editing.', self.root, 'write', model='write-model', effort='other-effort')
+                resolved, notices = self.catalog.prepare(write)
+                self.assertEqual(resolved, write)
+                self.assertTrue(any('写入任务由自己的原生配置校验' in note for note in notices))
+                self.assertEqual(len(self.calls), probes)
+                with self.assertRaises(CatalogError):
+                    self.catalog.prepare(Request(cli, 'Test editing.', self.root, 'write', model='--flag'))
+
     def test_failure_preserves_cache_and_never_accepts_unsafe_value(self):
         self.catalog.refresh('doubao')
         self.offline = True

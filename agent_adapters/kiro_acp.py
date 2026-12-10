@@ -37,20 +37,24 @@ class KiroClient(AcpClient):
         return super().reply_to_request(method, params)
 
 
-def _turn(client: KiroClient, prompt: str, session: str | None, model: str | None, effort: str | None) -> dict:
+def _turn(client: KiroClient, prompt: str, session: str | None, model: str | None, effort: str | None,
+          mode: str) -> dict:
     protocol = client.initialize({"fs": {"readTextFile": True, "writeTextFile": False}, "terminal": False})
     capabilities = protocol.get("agentCapabilities")
-    client.open_session(Path.cwd(), session, capabilities if isinstance(capabilities, dict) else {})
+    # Kiro 的会话预设不写入持久配置。每次新建和冷加载都重新声明。
+    metadata = {"kiro": {"policyPreset": ["edit-workspace"]}} if mode == "write" else None
+    client.open_session(Path.cwd(), session, capabilities if isinstance(capabilities, dict) else {}, metadata=metadata)
     for config_id, value in (("model", model), ("effortLevel", effort)):
         if value is not None:
             client.configure(config_id, value)
     return client.prompt(prompt)
 
 
-def run(binary: str, model: str | None, effort: str | None, session: str | None, prompt: str) -> tuple[dict, int]:
+def run(binary: str, model: str | None, effort: str | None, session: str | None, prompt: str, *,
+        mode: str = "read") -> tuple[dict, int]:
     return run_acp(
         [binary, "acp", "--agent-engine=v3", "--workspace-trust=untrusted"],
-        KiroClient, "Kiro CLI", lambda client: _turn(client, prompt, session, model, effort),
+        KiroClient, "Kiro CLI", lambda client: _turn(client, prompt, session, model, effort, mode),
     )
 
 

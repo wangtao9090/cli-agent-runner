@@ -278,6 +278,12 @@ class Catalog:
                 effort_name(effort)
         except AdapterError as exc:
             raise CatalogError(str(exc)) from exc
+        notes = []
+        if cli in ACCOUNT_UNTESTED:
+            notes.append(f'{ACCOUNT_UNTESTED[cli]} 适配尚未经真实账号测试')
+        if request.mode == 'write' and cli in ('kimi', 'kiro'):
+            notes.append('模型目录来自只读配置，写入任务由自己的原生配置校验模型和推理强度')
+            return request, notes
         entry = self._entry(cli)
         version, checked = self._check_version(cli)
         version_changed = version is not None and version != entry['version']
@@ -288,9 +294,6 @@ class Catalog:
         ):
             entry = self._refresh(cli, observed_version=version, before=entry)
         stale = bool(entry['error']) or entry['version'] != version or entry['coverage'] == 'cached'
-        notes = []
-        if cli in ACCOUNT_UNTESTED:
-            notes.append(f'{ACCOUNT_UNTESTED[cli]} 适配尚未经真实账号测试')
         if entry['error']:
             retained = entry['last_success'] is not None and entry['coverage'] != 'cached'
             notes.append(('沿用上次成功目录，' if retained else '') + '最近刷新失败：' + entry['error'])

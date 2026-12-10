@@ -1,4 +1,4 @@
-"""在豆包 ACP 的默认权限模式下运行一个只读回合。"""
+"""在豆包 ACP 的默认权限模式下处理读取和文件编辑授权。"""
 from __future__ import annotations
 
 import argparse
@@ -14,11 +14,12 @@ class AcpError(Exception):
 
 
 class AcpClient:
-    def __init__(self, stdin: TextIO, stdout: TextIO):
+    def __init__(self, stdin: TextIO, stdout: TextIO, *, allow_edits: bool = False):
         self.stdin = stdin
         self.stdout = stdout
         self.session: str | None = None
         self.approvals_ready = False
+        self.allow_edits = allow_edits
         self.answer: list[str] = []
         self.request_id = 0
 
@@ -26,17 +27,17 @@ class AcpClient:
         self.stdin.write(json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False) + "\n")
         self.stdin.flush()
 
-    def _permission(self, params: dict) -> dict:
+    def _permission(self, params: dict, *, active_turn: bool) -> dict:
         tool = params.get("toolCall")
-        is_read = (
+        kind = tool.get("kind") if isinstance(tool, dict) else None
+        allowed = (
             self.approvals_ready
             and self.session is not None
             and params.get("sessionId") == self.session
-            and isinstance(tool, dict)
-            and tool.get("kind") == "read"
+            and (kind == "read" or (kind == "edit" and self.allow_edits and active_turn))
         )
-        # 只允许当前会话中明确标注的原生读取，授权只对本次调用有效。
-        choice = "allow_once" if is_read else "reject_once"
+        # 只批准当前会话中明确标注的原生操作，授权只对本次调用有效。
+        choice = "allow_once" if allowed else "reject_once"
         options = params.get("options")
         for option in options if isinstance(options, list) else ():
             if not isinstance(option, dict) or option.get("kind") != choice:
@@ -52,10 +53,10 @@ class AcpClient:
         params = params if isinstance(params, dict) else {}
         if "id" in message:
             if method == "session/request_permission":
-                reply = {"result": self._permission(params)}
+                reply = {"result": self._permission(params, active_turn=collect_answer)}
             else:
                 # 文件写入、终端和不明回调均由客户端拒绝。
-                reply = {"error": {"code": -32601, "message": "CLI Agent Runner read mode does not offer this callback"}}
+                reply = {"error": {"code": -32601, "message": "CLI Agent Runner does not offer this ACP callback"}}
             self._send({"id": message["id"], **reply})
         elif method == "session/update" and params.get("sessionId") == self.session:
             update = params.get("update")
@@ -128,7 +129,8 @@ class AcpClient:
         }, collect_answer=True)
 
 
-def run(binary: str, model: str | None, effort: str | None, session: str | None, prompt: str) -> tuple[dict, int]:
+def run(binary: str, model: str | None, effort: str | None, session: str | None, prompt: str,
+        *, allow_edits: bool = False) -> tuple[dict, int]:
     command = [binary, "acp", "serve"]
     if model is not None:
         command += ["--model", model]
@@ -143,7 +145,7 @@ def run(binary: str, model: str | None, effort: str | None, session: str | None,
         ) as child:
             try:
                 assert child.stdin is not None and child.stdout is not None
-                client = AcpClient(child.stdin, child.stdout)
+                client = AcpClient(child.stdin, child.stdout, allow_edits=allow_edits)
                 outcome = client.turn(str(Path.cwd()), prompt, session)
                 answer = "".join(client.answer).strip()
                 if outcome.get("stopReason") != "end_turn":
@@ -172,11 +174,13 @@ def run(binary: str, model: str | None, effort: str | None, session: str | None,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
+    parser.add_argument("--allow-edits", action="store_true")
     parser.add_argument("--model")
     parser.add_argument("--effort")
     parser.add_argument("--session")
     args = parser.parse_args()
-    result, code = run(args.binary, args.model, args.effort, args.session, sys.stdin.read())
+    result, code = run(args.binary, args.model, args.effort, args.session, sys.stdin.read(),
+                       allow_edits=args.allow_edits)
     print(json.dumps(result, ensure_ascii=False), flush=True)
     return code
 

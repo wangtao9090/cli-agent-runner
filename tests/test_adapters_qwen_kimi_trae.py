@@ -17,10 +17,12 @@ from agent_types import AdapterError, Request
 
 _FAKE_KIMI = r"""
 import json
+import os
 import sys
 from pathlib import Path
 
 assert sys.argv[1:] == ["acp"], sys.argv
+write_mode = os.environ["KIMI_CODE_HOME"].endswith("kimi-write")
 
 
 def send(**message):
@@ -58,7 +60,7 @@ if opened["method"] == "session/load":
 else:
     assert opened["method"] == "session/new"
     send(id=opened["id"], result={"sessionId": session})
-for option, value in (("mode", "plan"), ("model", "kimi-code/model"), ("thinking", "high")):
+for option, value in (("mode", "default" if write_mode else "plan"), ("model", "kimi-code/model"), ("thinking", "high")):
     setting = receive()
     assert setting["method"] == "session/set_config_option"
     assert setting["params"] == {"sessionId": session, "configId": option, "value": value}
@@ -83,7 +85,25 @@ assert callback("read", "fs/read_text_file", sessionId=session, path=str(cwd / "
 for filename in ("../outside.txt", "link.txt"):
     assert "error" in callback("outside", "fs/read_text_file", sessionId=session, path=str(cwd / filename))
 assert "error" in callback("wrong-session", "fs/read_text_file", sessionId="other", path=str(cwd / "sample.txt"))
-assert "error" in callback("write", "fs/write_text_file", sessionId=session, path=str(cwd / "sample.txt"), content="bad")
+target = str(cwd / "新增目录" / "结果.txt")
+assert "error" in callback("other-write", "fs/write_text_file", sessionId="other", path=target, content="bad")
+if write_mode:
+    options = [{"optionId": "always", "kind": "allow_always"}, {"optionId": "once", "kind": "allow_once"}]
+    def authorize(path, tool="Write"):
+        return callback("authorize", "session/request_permission", sessionId=session, options=options,
+                        toolCall={"title": tool, "locations": [{"path": str(path)}]})["result"]["outcome"]
+    assert "error" in callback("unapproved-write", "fs/write_text_file", sessionId=session, path=target, content="bad")
+    assert authorize(target) == {"outcome": "selected", "optionId": "once"}
+    assert "error" in callback("mismatched-write", "fs/write_text_file", sessionId=session,
+                               path=str(cwd / "unapproved.txt"), content="bad")
+    assert authorize(target, "Bash") == {"outcome": "cancelled"}
+    for path in (cwd.parent / "new-folder" / "outside.txt", cwd / "link.txt", cwd / ".git" / "config"):
+        assert authorize(path, "Edit") == {"outcome": "cancelled"}
+        assert "error" in callback("deny-write", "fs/write_text_file", sessionId=session, path=str(path), content="bad")
+    assert callback("write", "fs/write_text_file", sessionId=session, path=target, content="新内容")["result"] == {}
+    assert "error" in callback("replayed-write", "fs/write_text_file", sessionId=session, path=target, content="bad")
+else:
+    assert "error" in callback("write", "fs/write_text_file", sessionId=session, path=target, content="bad")
 assert "error" in callback("shell", "terminal/create", sessionId=session, command="bad")
 assert callback("approval", "session/request_permission", sessionId=session, options=[
     {"optionId": "allow", "kind": "allow_once"},
@@ -146,6 +166,31 @@ class DomesticAdaptersTests(unittest.TestCase):
         with self.assertRaisesRegex(AdapterError, "逐次推理强度"):
             self.launch(qwen, "qwen", fake, effort="high")
 
+    def test_qwen_write_auto_approves_edits_and_preserves_the_native_session(self):
+        fake = make_fake_cli(self.root / "bin", "qwen")
+        for session in (None, "qwen-session"):
+            with self.subTest(session=session):
+                target = "qwen-new.txt" if session is None else "qwen-resumed.txt"
+                set_behavior(fake, write_files={target: "qwen fixture"}, events=[{
+                    "type": "result", "subtype": "success", "is_error": False,
+                    "session_id": "qwen-session", "result": "已写入",
+                }])
+                launch = self.launch(qwen, "qwen", fake, mode="write", session=session)
+                result = self.run_fake(qwen, launch)
+                self.assertEqual(launch.argv[launch.argv.index("--approval-mode") + 1], "auto-edit")
+                self.assertIn("--sandbox", launch.argv)
+                self.assertIn("--safe-mode", launch.argv)
+                denied = launch.argv[launch.argv.index("--exclude-tools") + 1].split(",")
+                self.assertIn("run_shell_command", denied)
+                self.assertNotIn("write_file", denied)
+                self.assertNotIn("--yolo", launch.argv)
+                if sys.platform == "darwin":
+                    self.assertEqual(launch.env_overrides["QWEN_SANDBOX"], "sandbox-exec")
+                if session is not None:
+                    self.assertEqual(launch.argv[-2:], ["--resume", session])
+                self.assertEqual((self.cwd / target).read_text(), "qwen fixture")
+                self.assertEqual((result.answer, result.session_id), ("已写入", "qwen-session"))
+
     def test_trae_uses_sandbox_and_codex_family_events(self):
         fake = make_fake_cli(self.root / "bin", "traecli")
         set_behavior(fake, events=[
@@ -185,6 +230,31 @@ class DomesticAdaptersTests(unittest.TestCase):
         self.assertIsNone(result.answer)
         self.assertIsNone(result.session_id)
 
+    def test_trae_write_uses_workspace_sandbox_for_both_native_entry_points(self):
+        fake = make_fake_cli(self.root / "bin", "traecli")
+        for session in (None, "trae-session"):
+            with self.subTest(session=session):
+                target = "trae-new.txt" if session is None else "trae-resumed.txt"
+                set_behavior(fake, write_files={target: "trae fixture"}, events=[
+                    {"type": "thread.started", "thread_id": "trae-session"},
+                    {"type": "turn.started"},
+                    {"type": "item.completed", "item": {"type": "agent_message", "text": "已写入"}},
+                    {"type": "turn.completed"},
+                ])
+                launch = self.launch(trae, "trae", fake, mode="write", session=session)
+                result = self.run_fake(trae, launch)
+                self.assertIn('default_permissions=":workspace"', launch.argv)
+                self.assertIn('sandbox_mode="workspace-write"', launch.argv)
+                self.assertIn('approval_policy="never"', launch.argv)
+                if session is None:
+                    self.assertEqual(launch.argv[launch.argv.index("--sandbox") + 1], "workspace-write")
+                else:
+                    self.assertEqual(launch.argv[1:3], ["exec", "resume"])
+                    self.assertNotIn("--sandbox", launch.argv)
+                    self.assertEqual(launch.argv[-2:], [session, "-"])
+                self.assertEqual((self.cwd / target).read_text(), "trae fixture")
+                self.assertEqual((result.answer, result.session_id), ("已写入", "trae-session"))
+
     def test_kimi_applies_plan_on_both_new_and_resumed_sessions(self):
         fake = self.make_kimi()
         for session in (None, "kimi-session"):
@@ -221,6 +291,26 @@ class DomesticAdaptersTests(unittest.TestCase):
         with self.assertRaisesRegex(AdapterError, "项目 MCP"):
             self.launch(kimi, "kimi", fake)
 
+    def test_kimi_write_is_scoped_and_keeps_policy_separate_after_resume(self):
+        fake = self.make_kimi()
+        options = {"model": "kimi-code/model", "effort": "high"}
+        self.launch(kimi, "kimi", fake, **options)
+        read_config = (self.profile / "config.toml").read_bytes()
+        self.assertIn(b'enabled = ["Read"]', read_config)
+        for session in (None, "kimi-session"):
+            with self.subTest(session=session):
+                spec = self.launch(kimi, "kimi", fake, mode="write", session=session, **options)
+                self.assertEqual(spec.argv[-2:], ["--mode", "write"])
+                write_home = Path(spec.env_overrides["KIMI_CODE_HOME"])
+                self.assertEqual(write_home, self.profile.with_name("kimi-write"))
+                self.assertIn('enabled = ["Read", "Write", "Edit"]', (write_home / "config.toml").read_text())
+                result = self.run_fake(kimi, spec)
+                self.assertIsNone(result.error)
+                self.assertEqual(result.session_id, "kimi-session")
+                self.assertEqual((self.cwd / "新增目录" / "结果.txt").read_text(), "新内容")
+                self.assertFalse((self.root / "new-folder").exists())
+                self.assertEqual((self.profile / "config.toml").read_bytes(), read_config)
+
     def test_kimi_refuses_unconfirmed_plan_or_mode_change(self):
         fake = self.make_kimi()
         launch = self.launch(kimi, "kimi", fake, model="kimi-code/model", effort="high")
@@ -245,11 +335,10 @@ class DomesticAdaptersTests(unittest.TestCase):
         (self.cwd / "link.txt").symlink_to(outside)
         return fake
 
-    def test_write_and_full_are_rejected_before_binary_lookup(self):
-        for name, module in (("qwen", qwen), ("kimi", kimi), ("trae", trae)):
-            for mode in ("write", "full"):
-                with self.subTest(name=name, mode=mode), self.assertRaisesRegex(AdapterError, "仅支持 read"):
-                    self.launch(module, name, self.root / "missing-bin", mode=mode)
+    def test_qwen_and_trae_reject_full_before_binary_lookup(self):
+        for name, module in (("qwen", qwen), ("trae", trae)):
+            with self.subTest(name=name), self.assertRaisesRegex(AdapterError, "仅支持 read 和 write"):
+                self.launch(module, name, self.root / "missing-bin", mode="full")
 
 
 if __name__ == "__main__":

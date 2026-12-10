@@ -32,7 +32,7 @@
   "tools": [
     {
       "name": "agent",
-      "description": "Dispatch local CLI agents, check or cancel jobs, resume sessions, and use Git worktrees. New jobs default to full permissions except for experimental adapters, which require read mode."
+      "description": "Dispatch local CLI agents, check or cancel jobs, resume sessions, and use Git worktrees. New jobs default to full permissions except for experimental adapters, which require explicit read or write mode. Write permissions depend on the selected CLI."
     },
     {
       "name": "agent_models",

@@ -1,4 +1,4 @@
-"""在专用 CLI 数据目录内原子建立只读配置。"""
+"""在专用 CLI 数据目录内原子建立权限配置。"""
 from __future__ import annotations
 
 import os
@@ -23,4 +23,4 @@ def ensure_policy(home: Path, relative: str, content: bytes, client: str) -> Non
             except FileExistsError:
                 pass
     if path.is_symlink() or not path.is_file() or path.stat().st_size != len(content) or path.read_bytes() != content:
-        raise AdapterError(f"{client} 的 Runner 专用配置不符合只读策略：{path.name}")
+        raise AdapterError(f"{client} 的 Runner 专用配置不符合预期策略：{path.name}")

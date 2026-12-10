@@ -114,8 +114,8 @@ def resolve_request(cli: str, prompt: str, cwd: str, mode: str | None = None,
         mode = "read" if policy else "full"
     if mode not in _MODE:
         raise ValueError("mode 可选 read、write、full")
-    if cli in ACCOUNT_UNTESTED and (mode != "read" or worktree):
-        raise ValueError(f"{ACCOUNT_UNTESTED[cli]} 尚未经真实账号测试，只支持显式 mode=read，不能创建工作树")
+    if cli in ACCOUNT_UNTESTED and (mode == "full" or worktree):
+        raise ValueError(f"{ACCOUNT_UNTESTED[cli]} 尚未经真实账号测试，只支持显式 mode=read 或 mode=write，不能创建工作树")
     get_adapter(cli)
     if mode != "read":
         home = Path.home().resolve()

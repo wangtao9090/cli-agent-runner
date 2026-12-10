@@ -295,9 +295,7 @@ class DoubaoTests(AdapterTests):
     bin_name = "doubao"
     bin_env = "DOUBAO_BIN"
 
-    def test_full_flags_stdin_and_write_rejection(self):
-        with self.assertRaisesRegex(AdapterError, "write 档暂不可用"):
-            self.launch(mode="write")
+    def test_full_flags_and_stdin(self):
         full = self.launch(mode="full")
         self.assertEqual(full.argv[1:3], ["-C", str(self.cwd)])
         self.assertEqual(full.argv[-2:], ["-p", "-"])
@@ -332,7 +330,7 @@ class DoubaoTests(AdapterTests):
         self.assertIsNotNone(self.run_fake(spec, stdout="{bad JSON").error)
 
 
-    def test_acp_read_and_resume_use_typed_permissions(self):
+    def test_acp_read_write_and_resume_use_typed_permissions(self):
         self.fake.write_text(f"#!{sys.executable}\n" + r'''
 import json
 import sys
@@ -371,31 +369,48 @@ assert mode["params"] == {"sessionId": "session-id", "modeId": "default"}
 reply(mode["id"], {})
 prompt = receive()
 assert prompt["method"] == "session/prompt"
-assert prompt["params"]["prompt"] == [{"type": "text", "text": "任务书包含 空格\n第二行"}]
+base_text = "任务书包含 空格\n第二行"
+write_text = base_text + "\n编辑测试文件"
+assert prompt["params"]["prompt"] in ([{"type": "text", "text": base_text}],
+                                       [{"type": "text", "text": write_text}])
+edit_allowed = prompt["params"]["prompt"][0]["text"] == write_text
 options = [{"kind": "allow_once", "optionId": "allow"}, {"kind": "reject_once", "optionId": "deny"}]
-for ident, kind in enumerate(("execute", "edit", "read", None), 20):
+requests = [("execute", "session-id"), ("edit", "other-session"), ("edit", "session-id"),
+            ("read", "session-id"), (None, "session-id")]
+for ident, (kind, session) in enumerate(requests, 20):
     send({"id": ident, "method": "session/request_permission",
-          "params": {"sessionId": "session-id", "toolCall": {"kind": kind}, "options": options}})
+          "params": {"sessionId": session, "toolCall": {"kind": kind}, "options": options}})
     result = receive()
-    assert result["result"]["outcome"]["optionId"] == ("allow" if kind == "read" else "deny")
+    allowed = kind == "read" or (kind == "edit" and session == "session-id" and edit_allowed)
+    assert result["result"]["outcome"]["optionId"] == ("allow" if allowed else "deny")
+    if allowed and kind == "edit":
+        with Path("edited.txt").open("a", encoding="utf-8") as marker:
+            marker.write(opened["method"] + "\n")
 send({"id": 30, "method": "terminal/create", "params": {"sessionId": "session-id"}})
 assert receive()["error"]["code"] == -32601
 update("本次")
 update("答复")
 reply(prompt["id"], {"stopReason": "end_turn"})
 '''.lstrip(), encoding="utf-8")
-        for session in (None, "session-id"):
-            with self.subTest(session=session):
-                spec = self.launch(model="123456", effort="high", session=session)
-                self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", spec.argv)
-                with (self.job / "events.jsonl").open("wb") as stdout, (self.job / "stderr.log").open("wb") as stderr:
-                    run = subprocess.run(spec.argv, input=spec.stdin, cwd=self.cwd,
-                                         stdout=stdout, stderr=stderr, timeout=10, check=False)
-                result = self.adapter.parse_result(self.job, run.returncode)
-                self.assertIsNone(result.error, (self.job / "stderr.log").read_text())
-                self.assertEqual(result.answer, "本次答复")
-                self.assertEqual(result.session_id, "session-id")
-                self.assertIsNone(result.usage)
+        edited_file = self.cwd / "edited.txt"
+        for mode in ("read", "write"):
+            for session in (None, "session-id"):
+                with self.subTest(mode=mode, session=session):
+                    prompt = self.request.prompt + "\n编辑测试文件" if mode == "write" else self.request.prompt
+                    spec = self.launch(mode=mode, model="123456", effort="high", session=session, prompt=prompt)
+                    self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", spec.argv)
+                    self.assertEqual("--allow-edits" in spec.argv, mode == "write")
+                    with (self.job / "events.jsonl").open("wb") as stdout, (self.job / "stderr.log").open("wb") as stderr:
+                        run = subprocess.run(spec.argv, input=spec.stdin, cwd=self.cwd,
+                                             stdout=stdout, stderr=stderr, timeout=10, check=False)
+                    result = self.adapter.parse_result(self.job, run.returncode)
+                    self.assertIsNone(result.error, (self.job / "stderr.log").read_text())
+                    self.assertEqual(result.answer, "本次答复")
+                    self.assertEqual(result.session_id, "session-id")
+                    self.assertIsNone(result.usage)
+                    if mode == "read":
+                        self.assertFalse(edited_file.exists())
+        self.assertEqual(edited_file.read_text(encoding="utf-8").splitlines(), ["session/new", "session/load"])
 
 
     def test_acp_does_not_prompt_if_resumed_permission_cannot_be_verified(self):
@@ -484,14 +499,38 @@ class CodeBuddyTests(AdapterTests):
         self.assertNotIn("--effort", read.argv)
         self.assertEqual(read.env_overrides["DISABLE_AUTOUPDATER"], "1")
         self.assertEqual(read.env_overrides["CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS"], "1")
-        with self.assertRaisesRegex(AdapterError, "write 档暂不可用"):
-            self.launch(mode="write")
         full = self.launch(mode="full", session="session-id", model="sample", effort="medium")
         self.assertIn("bypassPermissions", full.argv)
         self.assertNotIn("CODEBUDDY_IS_SANDBOX", full.env_overrides)
         self.assertIn("sample", full.argv)
         self.assertIn("medium", full.argv)
         self.assertEqual(full.argv[full.argv.index("--resume") + 1], "session-id")
+
+    def test_write_authorizes_only_native_file_tools_on_new_and_resumed_jobs(self):
+        for session in (None, "session-id"):
+            with self.subTest(session=session):
+                spec = self.launch(mode="write", session=session)
+                args = spec.argv
+                self.assertEqual(args[args.index("--permission-mode") + 1], "acceptEdits")
+                enabled = set(args[args.index("--tools") + 1].split(","))
+                authorized = set(args[args.index("--allowedTools") + 1].split(","))
+                self.assertEqual(authorized, {"Edit", "Write", "MultiEdit", "NotebookEdit"})
+                self.assertEqual(enabled, authorized | {"Read", "Glob", "Grep"})
+                self.assertNotIn("bypassPermissions", args)
+                self.assertNotIn("--dangerously-skip-permissions", args)
+                self.assertIn("--strict-mcp-config", args)
+                self.assertEqual(json.loads(args[args.index("--mcp-config") + 1]), {"mcpServers": {}})
+                if session:
+                    self.assertEqual(args[args.index("--resume") + 1], session)
+                else:
+                    self.assertNotIn("--resume", args)
+                content = "resumed" if session else "created"
+                result = self.run_fake(spec, write_files={"edited.txt": content}, events=[{
+                    "type": "result", "is_error": False, "session_id": "session-id", "result": content,
+                }])
+                self.assertIsNone(result.error)
+                self.assertEqual(result.session_id, "session-id")
+                self.assertEqual((self.cwd / "edited.txt").read_text(encoding="utf-8"), content)
 
     def test_last_result_and_plain_text_error(self):
         result = self.run_fake(events=[

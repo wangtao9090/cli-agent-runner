@@ -123,7 +123,7 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("full", actual["agent"].description)
         self.assertNotIn("default", schema["mode"])
 
-    async def test_stdio_labels_new_adapters_and_refuses_mutating_modes(self):
+    async def test_stdio_labels_experimental_adapters_and_requires_a_supported_mode(self):
         async def body(session):
             result = await session.call_tool("agent_models", {})
             catalog = {entry["cli"]: entry for entry in json.loads(self.text(result))}
@@ -131,7 +131,8 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
                              UNTESTED_CLIS)
             for cli in sorted(UNTESTED_CLIS):
                 base = {"cli": cli, "prompt": "读样例", "cwd": str(self.repo), "wait_sec": 0}
-                for options in ({}, {"mode": "write"}, {"mode": "full"}, {"mode": "read", "worktree": True}):
+                for options in ({}, {"mode": "full"}, {"mode": "read", "worktree": True},
+                                {"mode": "write", "worktree": True}):
                     with self.subTest(cli=cli, options=options):
                         result = await session.call_tool("agent", {**base, **options})
                         self.assertIn("只支持显式", self.text(result))
@@ -248,6 +249,44 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
         resumed, = [entry for entry in calls if "--session-id" in entry["argv"]]
         self.assertEqual(resumed["argv"][resumed["argv"].index("--session-id") + 1], delegate_session)
         self.assertIn("DEEPSEEK_API_KEY", resumed["env_keys"])
+
+    async def test_stdio_deepseek_reports_edits_and_resumes_with_write_permissions(self):
+        binary = self.bins["DSH_BIN"]
+        native_session = f"session-{SESSION}"
+
+        def respond(contents):
+            helpers.set_behavior(
+                binary,
+                routes=[{"prefix": ["--version"], "stdout": "0.2.3-alpha.4\n", "read_stdin": False}],
+                write_files={"write-sample.txt": contents},
+                events=[
+                    {"type": "session", "sessionId": native_session},
+                    {"type": "final", "sessionId": native_session, "text": contents, "reason": {"kind": "completed"}},
+                ],
+            )
+
+        async def body(session):
+            args = {"cli": "deepseek", "prompt": "Write to the synthetic sample.", "cwd": str(self.repo), "wait_sec": 10}
+            first = await session.call_tool("agent", {**args, "mode": "write"})
+            self.assertEqual(first.structuredContent["state"], "done", self.text(first))
+            self.assertEqual(first.structuredContent["session_id"], native_session)
+            self.assertIn("write-sample.txt", self.text(first))
+            self.assertEqual((self.repo / "write-sample.txt").read_text(), "first edit")
+            refused = await session.call_tool("agent", {**args, "session": native_session, "mode": "read"})
+            self.assertTrue(refused.isError)
+            respond("second edit")
+            second = await session.call_tool("agent", {**args, "session": native_session})
+            self.assertEqual(second.structuredContent["state"], "done", self.text(second))
+            self.assertEqual(second.structuredContent["session_id"], native_session)
+            self.assertIn("write-sample.txt", self.text(second))
+            self.assertEqual((self.repo / "write-sample.txt").read_text(), "second edit")
+
+        respond("first edit")
+        await self.with_session(body, extra_env={"DEEPSEEK_API_KEY": "fixture-dsh-key"})
+        first, second = [entry["argv"] for entry in helpers.read_calls(binary) if "--permission-mode" in entry["argv"]]
+        for argv in (first, second):
+            self.assertEqual(argv[argv.index("--permission-mode") + 1], "workspace-write")
+        self.assertEqual(second[second.index("--session-id") + 1], native_session)
 
     async def test_stdio_keeps_catalog_jobs_and_sessions_in_startup_root(self):
         legacy = self.tmp / ".claude" / "ai-crew"

@@ -1,4 +1,4 @@
-"""Grok Build 的非交互只读任务及 JSON 回执。"""
+"""Grok Build 的非交互任务及 JSON 回执。"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -16,7 +16,7 @@ def profile_home() -> Path:
     return resolve_data_dir() / "profiles" / "grok"
 
 
-def read_environment() -> dict[str, str]:
+def read_environment(*, write: bool = False) -> dict[str, str]:
     home = profile_home()
     # Grok 的 native policy 在启动 MCP 服务之前生效，也阻止普通 hook。
     ensure_policy(home, "managed_config.toml", (
@@ -34,7 +34,7 @@ def read_environment() -> dict[str, str]:
         "GROK_DISABLE_AUTOUPDATER": "1",
         "GROK_SANDBOX_AUTO_ALLOW_BASH": "0",
         "GROK_WEB_FETCH": "0",
-        "GROK_WRITE_FILE": "0",
+        "GROK_WRITE_FILE": "1" if write else "0",
         "GROK_LSP_TOOLS": "0",
         "GROK_GOAL": "0",
     }
@@ -46,14 +46,19 @@ def read_environment() -> dict[str, str]:
 
 def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     validate(request)
-    if request.mode != "read":
-        raise AdapterError("Grok Build 当前只开放 read 档，写入权限尚未通过验收")
+    if request.mode == "full":
+        raise AdapterError("Grok Build 实验适配仅支持 read 和 write")
     if "\0" in request.prompt:
         raise AdapterError("Grok Build 的任务书参数不能包含 NUL")
+    write = request.mode == "write"
+    sandbox = "workspace" if write else "read-only"
+    # 原生 search_replace 可以修改已有文件，也可以创建新文件。
+    tools = "read_file,grep,list_dir,search_replace" if write else "read_file,grep,list_dir"
+    edit_policy = "--allow" if write else "--deny"
     argv = [
-        executable("grok", "GROK_BIN"), "--no-auto-update", "--sandbox", "read-only",
-        "--tools", "read_file,grep,list_dir", "--disallowed-tools", "Agent,search_tool,use_tool",
-        "--deny", "Bash", "--deny", "Edit", "--deny", "Write", "--deny", "MCPTool",
+        executable("grok", "GROK_BIN"), "--no-auto-update", "--sandbox", sandbox,
+        "--tools", tools, "--disallowed-tools", "Agent,search_tool,use_tool",
+        "--deny", "Bash", edit_policy, "Edit", edit_policy, "Write", "--deny", "MCPTool",
         "--deny", "WebFetch", "--deny", "WebSearch", "--no-subagents", "--verbatim",
         "--disable-web-search", "--output-format", "json",
     ]
@@ -64,7 +69,7 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     if request.session is not None:
         argv += ["--resume", request.session]
     argv.append(f"--single={request.prompt}")
-    return LaunchSpec(argv, None, provider_env_keys("grok"), read_environment())
+    return LaunchSpec(argv, None, provider_env_keys("grok"), read_environment(write=write))
 
 
 def parse_result(job_dir: Path, exit_code: int) -> CliResult:

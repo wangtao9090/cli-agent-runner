@@ -6,7 +6,7 @@ from typing import cast
 
 from agent_types import Adapter, AdapterError
 
-# 真实账号及写入边界验收后再调整这些 CLI 的档位。
+# 这些适配器尚待真实账号验收，支持显式 read 或 write。
 ACCOUNT_UNTESTED = {
     "qwen": "Qwen Code",
     "kimi": "Kimi Code",

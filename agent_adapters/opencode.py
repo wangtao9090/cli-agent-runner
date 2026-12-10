@@ -1,4 +1,4 @@
-"""OpenCode 2 的独立只读进程及逐行 JSON 结果。"""
+"""OpenCode 2 的独立配置进程及逐行 JSON 结果。"""
 from __future__ import annotations
 
 import json
@@ -11,7 +11,7 @@ from cli_env import provider_env_keys
 from .common import error_message, executable, exit_error, nonempty, output_events, read_output, token_usage, validate
 
 display_name = "OpenCode"
-_AGENT = "cli-agent-runner-reader"
+_AGENTS = {"read": "cli-agent-runner-reader", "write": "cli-agent-runner-writer"}
 
 
 def _rule(action: str, resource: str, effect: str) -> dict[str, str]:
@@ -19,11 +19,20 @@ def _rule(action: str, resource: str, effect: str) -> dict[str, str]:
 
 
 def read_environment(config_home: Path) -> dict[str, str]:
+    return _environment(config_home, "read")
+
+
+def _environment(config_home: Path, mode: str) -> dict[str, str]:
     config = config_home / "opencode" / "opencode.json"
     config.parent.mkdir(parents=True, exist_ok=True)
+    agent = _AGENTS[mode]
+    allowed = ("read", "glob", "grep", "edit") if mode == "write" else ("read", "glob", "grep")
+    denied = ["shell", "external_directory", "subagent", "execute", "webfetch", "websearch"]
+    if mode == "read":
+        denied.append("edit")
     permissions = [
         _rule("*", "*", "deny"),
-        *(_rule(tool, "*", "allow") for tool in ("read", "glob", "grep")),
+        *(_rule(tool, "*", "allow") for tool in allowed),
         _rule("external_directory", "*", "deny"),
     ]
     policies = [
@@ -31,20 +40,23 @@ def read_environment(config_home: Path) -> dict[str, str]:
         _rule("plugin.use", "*", "deny"),
         _rule("skill.use", "*", "deny"),
         _rule("websearch.use", "*", "deny"),
-        *(_rule("tool.use", f"{tool}:*", "deny") for tool in (
-            "edit", "shell", "external_directory", "subagent", "execute", "webfetch", "websearch",
-        )),
+        *(_rule("tool.use", f"{tool}:*", "deny") for tool in denied),
     ]
-    config.write_text(json.dumps({
-        "default_agent": _AGENT,
-        "agents": {_AGENT: {"mode": "primary", "permissions": permissions}},
+    settings = {
+        "default_agent": agent,
+        "agents": {agent: {"mode": "primary", "permissions": permissions}},
         "permissions": permissions,
         "policies": policies,
         "snapshots": False,
         "automations": False,
+        "formatter": False,
         "share": "disabled",
         "update": "disable",
-    }), encoding="utf-8")
+    }
+    if mode == "write":
+        # Worktree Remove 也使用 edit 授权，文件编辑档需禁用整组会话和工作树管理工具。
+        settings["plugins"] = ["-opencode.tools"]
+    config.write_text(json.dumps(settings), encoding="utf-8")
     # 单独的配置根目录不替换本机认证和会话所在的数据目录。
     return {
         "XDG_CONFIG_HOME": str(config_home),
@@ -58,8 +70,8 @@ def read_environment(config_home: Path) -> dict[str, str]:
 
 def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     validate(request)
-    if request.mode != "read":
-        raise AdapterError("OpenCode 当前只开放 read 档，写入权限尚未通过验收")
+    if request.mode == "full":
+        raise AdapterError("OpenCode 实验适配仅支持 read 和 write")
     if "\0" in request.prompt:
         raise AdapterError("OpenCode 的任务书参数不能包含 NUL")
     if request.model is not None and not request.model.partition("/")[2]:
@@ -68,7 +80,7 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
         raise AdapterError("OpenCode 的推理变体需要同时指定 provider/model")
 
     binary = executable("opencode", "OPENCODE_BIN")
-    argv = [binary, "run", "--standalone", "--format", "json", "--agent", _AGENT]
+    argv = [binary, "run", "--standalone", "--format", "json", "--agent", _AGENTS[request.mode]]
     if request.model is not None:
         selector = request.model
         if request.effort is not None:
@@ -80,7 +92,7 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     if request.session is not None:
         worker = Path(__file__).with_name("opencode_resume.py").resolve()
         argv = [sys.executable, str(worker), request.session, *argv]
-    return LaunchSpec(argv, None, provider_env_keys("opencode"), read_environment(job_dir / "opencode-config"))
+    return LaunchSpec(argv, None, provider_env_keys("opencode"), _environment(job_dir / "opencode-config", request.mode))
 
 
 def parse_result(job_dir: Path, exit_code: int) -> CliResult:

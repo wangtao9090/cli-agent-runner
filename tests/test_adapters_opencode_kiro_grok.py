@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ from unittest.mock import patch
 
 from agent_adapters import grok, kiro, kiro_acp, opencode, opencode_resume
 from agent_types import AdapterError, Request
+from helpers import make_fake_cli, set_behavior
 
 
 class OverseasAdapterTests(unittest.TestCase):
@@ -33,15 +35,23 @@ class OverseasAdapterTests(unittest.TestCase):
             "\n".join(json.dumps(event) for event in events), encoding="utf-8",
         )
 
-    def test_new_adapters_reject_write_and_full_before_resolving_binary(self):
-        for adapter in (grok, kiro, opencode):
-            for mode in ("write", "full"):
-                with self.subTest(adapter=adapter.display_name, mode=mode):
-                    request = Request("unused", "任务", self.cwd, mode)
-                    adapter.executable.reset_mock()
-                    with self.assertRaisesRegex(AdapterError, "只开放 read"):
-                        adapter.build_launch(request, self.job_dir)
-                    adapter.executable.assert_not_called()
+    def test_grok_and_opencode_reject_full_before_resolving_binary(self):
+        for adapter in (grok, opencode):
+            with self.subTest(adapter=adapter.display_name):
+                request = Request("unused", "任务", self.cwd, "full")
+                adapter.executable.reset_mock()
+                with self.assertRaisesRegex(AdapterError, "仅支持 read 和 write"):
+                    adapter.build_launch(request, self.job_dir)
+                adapter.executable.assert_not_called()
+
+    def run_write_fixture(self, adapter, fake, request):
+        with patch.object(adapter, "executable", return_value=str(fake)):
+            spec = adapter.build_launch(request, self.job_dir)
+        child = subprocess.run(spec.argv, input=b"", cwd=request.cwd, env=spec.env_overrides,
+                               capture_output=True, timeout=10, check=False)
+        (self.job_dir / "events.jsonl").write_bytes(child.stdout)
+        (self.job_dir / "stderr.log").write_bytes(child.stderr)
+        return spec, adapter.parse_result(self.job_dir, child.returncode)
 
     def test_opencode_uses_own_read_rule_and_literal_prompt(self):
         request = Request("opencode", "--auto", self.cwd, "read", "openrouter/foo/bar", "high", "ses_1")
@@ -79,6 +89,31 @@ class OverseasAdapterTests(unittest.TestCase):
                                    stderr=subprocess.DEVNULL, check=False)
             launch.assert_called_once_with(argv[0], argv)
 
+    def test_opencode_write_uses_native_file_permissions_on_the_same_session(self):
+        fake = make_fake_cli(self.root / "bin", "opencode")
+        set_behavior(fake, write_files={"open-write.txt": "opencode fixture"}, events=[
+            {"type": "text", "sessionID": "ses_1", "part": {"text": "已写入"}},
+            {"type": "step_finish", "sessionID": "ses_1", "part": {"reason": "stop"}},
+        ], routes=[{"prefix": ["session", "export", "--standalone", "ses_1"]}])
+        for session in (None, "ses_1"):
+            with self.subTest(session=session):
+                request = Request("opencode", "写入文件", self.cwd, "write", session=session)
+                spec, result = self.run_write_fixture(opencode, fake, request)
+                config = json.loads(Path(spec.env_overrides["OPENCODE_CONFIG"]).read_text())
+                writer = "cli-agent-runner-writer"
+                self.assertEqual(spec.argv[spec.argv.index("--agent") + 1], writer)
+                self.assertEqual(config["default_agent"], writer)
+                self.assertIn({"action": "edit", "resource": "*", "effect": "allow"}, config["permissions"])
+                self.assertIn({"action": "external_directory", "resource": "*", "effect": "deny"}, config["permissions"])
+                self.assertIn({"action": "tool.use", "resource": "shell:*", "effect": "deny"}, config["policies"])
+                self.assertEqual(config["plugins"], ["-opencode.tools"])
+                self.assertFalse(config["formatter"])
+                self.assertNotIn("--auto", spec.argv)
+                if session is not None:
+                    self.assertEqual(spec.argv[:3], [sys.executable, str(Path(opencode_resume.__file__)), session])
+                self.assertEqual((self.cwd / "open-write.txt").read_text(), "opencode fixture")
+                self.assertEqual((result.answer, result.session_id), ("已写入", "ses_1"))
+
     def test_opencode_handles_success_without_final_step_and_records_usage(self):
         self.write_events(
             {"type": "step_start", "sessionID": "ses_1"},
@@ -112,8 +147,26 @@ class OverseasAdapterTests(unittest.TestCase):
         self.assertEqual(content["allowed_mcp_servers"], [])
         self.assertEqual(spec.env_overrides["GROK_CURSOR_HOOKS_ENABLED"], "0")
         policy.write_text("allow_managed_hooks_only = false")
-        with self.assertRaisesRegex(AdapterError, "不符合只读策略"):
+        with self.assertRaisesRegex(AdapterError, "不符合预期策略"):
             grok.read_environment()
+
+    def test_grok_write_uses_native_workspace_and_limits_tools_to_file_edits(self):
+        fake = make_fake_cli(self.root / "bin", "grok")
+        set_behavior(fake, write_files={"grok-write.txt": "grok fixture"}, events=[{
+            "text": "已写入", "sessionId": "s-1", "stopReason": "end_turn",
+        }])
+        for session in (None, "s-1"):
+            with self.subTest(session=session):
+                request = Request("grok", "写入文件", self.cwd, "write", session=session)
+                spec, result = self.run_write_fixture(grok, fake, request)
+                self.assertEqual(spec.argv[spec.argv.index("--sandbox") + 1], "workspace")
+                self.assertEqual(spec.argv[spec.argv.index("--tools") + 1], "read_file,grep,list_dir,search_replace")
+                self.assertEqual([rule for flag, rule in zip(spec.argv, spec.argv[1:]) if flag == "--allow"], ["Edit", "Write"])
+                self.assertNotIn("--always-approve", spec.argv)
+                if session is not None:
+                    self.assertEqual(spec.argv[-3:-1], ["--resume", session])
+                self.assertEqual((self.cwd / "grok-write.txt").read_text(), "grok fixture")
+                self.assertEqual((result.answer, result.session_id), ("已写入", "s-1"))
 
     def test_grok_requires_end_turn_and_preserves_session(self):
         self.write_events({"text": "结果", "sessionId": "s-1", "stopReason": "end_turn", "usage": {"input_tokens": 5}})
@@ -143,6 +196,15 @@ class OverseasAdapterTests(unittest.TestCase):
         config = json.loads((home / "settings" / "permissions.yaml").read_text())
         denied = {rule["capability"] for rule in config["rules"] if rule["effect"] == "deny"}
         self.assertTrue({"fs_write", "shell", "mcp", "subagent", "web_fetch"}.issubset(denied))
+        write = kiro.build_launch(Request("kiro", "编辑", self.cwd, "write"), self.job_dir)
+        self.assertEqual(write.argv[-2:], ["--mode", "write"])
+        write_home = Path(write.env_overrides["KIRO_HOME"])
+        self.assertEqual(write_home, home.with_name("kiro-write"))
+        write_policy = json.loads((write_home / "settings" / "permissions.yaml").read_text())["rules"]
+        self.assertIn({"capability": "fs_write", "effect": "deny", "exclude": ["./**"]}, write_policy)
+        self.assertIn({"capability": "fs_write", "effect": "allow", "match": ["./**"]}, write_policy)
+        self.assertTrue(all(rule in write_policy for rule in config["rules"] if rule["capability"] != "fs_write"))
+        self.assertEqual(json.loads((home / "settings" / "permissions.yaml").read_text()), config)
         (home / "settings" / "mcp.json").write_text('{"mcpServers": {"example": {"command": "fake"}}}')
         with self.assertRaisesRegex(AdapterError, "不能启用全局 MCP"):
             kiro.read_environment()
@@ -169,11 +231,14 @@ class OverseasAdapterTests(unittest.TestCase):
 
     def test_kiro_worker_uses_structured_new_and_resume_with_same_session(self):
         fake = self.root / "kiro-cli"
-        fake.write_text(f"#!{sys.executable}\n" + '''
+        fake.write_text(f"#!{sys.executable}\n" + r'''
 import json
+import os
 import sys
+from pathlib import Path
 
 assert sys.argv[1:] == ["acp", "--agent-engine=v3", "--workspace-trust=untrusted"]
+write_mode = os.environ["KIRO_HOME"].endswith("kiro-write")
 sid = "test-kiro-session"
 method = None
 for line in sys.stdin:
@@ -184,6 +249,10 @@ for line in sys.stdin:
         result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
     elif method in ("session/new", "session/load"):
         assert not params["mcpServers"]
+        if write_mode:
+            assert params["_meta"] == {"kiro": {"policyPreset": ["edit-workspace"]}}
+        else:
+            assert "_meta" not in params
         if method == "session/load":
             assert params["sessionId"] == sid
         result = {"sessionId": sid} if method == "session/new" else {}
@@ -195,6 +264,9 @@ for line in sys.stdin:
         result = {"configOptions": [{"id": opt, "currentValue": params["value"]}]}
     elif method == "session/prompt":
         assert params["sessionId"] == sid
+        if write_mode:
+            with Path("kiro-fixture.txt").open("a") as handle:
+                handle.write("WRITE\n")
         message = json.dumps({
             "jsonrpc": "2.0", "method": "session/update",
             "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk",
@@ -208,11 +280,15 @@ for line in sys.stdin:
 ''')
         fake.chmod(0o700)
         worker = Path(kiro_acp.__file__)
-        for session, expected in ((None, "READ"), ("test-kiro-session", "RESUMED")):
-            command = [sys.executable, str(worker), str(fake), "--model", "claude-sonnet", "--effort", "high"]
-            if session:
-                command += ["--session", session]
-            completed = subprocess.run(command, input="synthetic", cwd=self.cwd, capture_output=True, text=True,
-                                       timeout=8, check=True)
-            record = json.loads(completed.stdout)
-            self.assertEqual((record["result"], record["session_id"]), (expected, "test-kiro-session"))
+        for mode in ("read", "write"):
+            for session, expected in ((None, "READ"), ("test-kiro-session", "RESUMED")):
+                command = [sys.executable, str(worker), str(fake), "--mode", mode,
+                           "--model", "claude-sonnet", "--effort", "high"]
+                if session:
+                    command += ["--session", session]
+                completed = subprocess.run(command, input="synthetic", cwd=self.cwd, capture_output=True, text=True,
+                                           env={**os.environ, **kiro.read_environment(mode)}, timeout=8, check=False)
+                self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
+                record = json.loads(completed.stdout)
+                self.assertEqual((record["result"], record["session_id"]), (expected, "test-kiro-session"))
+        self.assertEqual((self.cwd / "kiro-fixture.txt").read_text(), "WRITE\nWRITE\n")
