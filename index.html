@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Delegate background tasks to local AI agent CLIs and resume their sessions with CLI Agent Runner, an open-source MCP server for macOS.">
+  <title>CLI Agent Runner</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #20242c;
+      --muted: #515a69;
+      --surface: #f7f8fa;
+      --line: #dce1e8;
+      --accent: #1740af;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--surface);
+      font: 1rem/1.65 system-ui, sans-serif;
+    }
+    main, footer { max-width: 55rem; margin: auto; padding-inline: clamp(1.3rem, 5vw, 3rem); }
+    header { padding-block: clamp(3.5rem, 10vw, 7rem) 2.5rem; }
+    h1, h2, p { margin-top: 0; }
+    h1 { margin-bottom: .75rem; font-size: clamp(2.5rem, 7vw, 4.8rem); line-height: 1.02; letter-spacing: -.06em; }
+    h2 { margin-bottom: .65rem; font-size: 1.3rem; letter-spacing: -.02em; }
+    p, ol { color: var(--muted); }
+    header p { max-width: 35rem; font-size: 1.15rem; }
+    a { color: var(--accent); text-underline-offset: .2em; }
+    a:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+    nav, footer ul { display: flex; flex-wrap: wrap; gap: .65rem 1.1rem; align-items: center; }
+    nav { margin-top: 1.6rem; }
+    .primary {
+      display: inline-block;
+      padding: .55rem .95rem;
+      border-radius: .45rem;
+      color: white;
+      background: var(--accent);
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .content { display: grid; gap: 1.25rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    section { padding: 1.4rem; background: white; border: 1px solid var(--line); border-radius: .7rem; }
+    section > :last-child { margin-bottom: 0; }
+    ol { margin-top: 0; padding-left: 1.2rem; }
+    li + li { margin-top: .2rem; }
+    footer { margin-block: 2.5rem 1rem; font-size: .925rem; }
+    footer ul { padding: 1.2rem 0 0; list-style: none; border-top: 1px solid var(--line); }
+    footer li + li { margin-top: 0; }
+    @media (max-width: 38rem) { .content { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>CLI Agent Runner</h1>
+      <p>An open-source MCP server for macOS. Delegate background tasks to local AI agent CLIs, collect the results, and pick up where you left off in the same session.</p>
+      <nav aria-label="Get started">
+        <a class="primary" href="https://github.com/wangtao9090/cli-agent-runner/blob/main/packaging/HOSTS.md">Installation guide</a>
+        <a href="https://github.com/wangtao9090/cli-agent-runner/releases/latest">Latest release</a>
+      </nav>
+    </header>
+    <div class="content">
+      <section aria-labelledby="install">
+        <h2 id="install">Choose an installation</h2>
+        <p>Use the read-only plugin to delegate to Codex or Claude Code. The regular server supports additional CLIs, including Copilot, Antigravity, and CodeBuddy.</p>
+        <p><a href="https://github.com/wangtao9090/cli-agent-runner#installation">See installation options</a></p>
+      </section>
+      <section aria-labelledby="demo">
+        <h2 id="demo">Try the offline demo</h2>
+        <ol>
+          <li>Send a read-only job to a simulated CLI.</li>
+          <li>Fetch the result by job ID.</li>
+          <li>Resume using the returned session ID.</li>
+        </ol>
+        <p><a href="https://github.com/wangtao9090/cli-agent-runner#try-the-offline-demo">Run the demo without a model account</a></p>
+      </section>
+    </div>
+  </main>
+  <footer>
+    <ul>
+      <li><a href="https://github.com/wangtao9090/cli-agent-runner">Source on GitHub</a></li>
+      <li><a href="https://github.com/wangtao9090/cli-agent-runner/blob/main/LICENSE">MIT License</a></li>
+      <li><a href="https://serverdex.io/server/io-github-wangtao9090-cli-agent-runner">Listed on Serverdex</a></li>
+    </ul>
+  </footer>
+</body>
+</html>
