@@ -6,10 +6,10 @@ The host app starts CLI Agent Runner over stdio on your Mac. The runner can dele
 
 Install Git, Python 3.11 or later, and `uv` on macOS. Install the host you want to use. Install and sign in to the CLI you want to receive tasks. When you first launch the server, `uv` may download Python dependencies from the package indexes in the lockfile.
 
-The example pins the first version with a standalone package. Use the tag in the [published installation guide](https://github.com/wangtao9090/cli-agent-runner/tree/plugin-distribution) to install a newer version.
+The example pins version 0.9.0. For the current version, check the [published installation guide](https://github.com/wangtao9090/cli-agent-runner/tree/plugin-distribution).
 
 ```sh
-git clone --branch plugins-v0.8.2 --depth 1 https://github.com/wangtao9090/cli-agent-runner.git cli-agent-runner-mcp
+git clone --branch plugins-v0.9.0 --depth 1 https://github.com/wangtao9090/cli-agent-runner.git cli-agent-runner-mcp
 runner_root="$(cd cli-agent-runner-mcp/stdio && pwd -P)"
 uv_bin="$(command -v uv)"
 printf 'Server directory: %s\nuv executable: %s\n' "$runner_root" "$uv_bin"
