@@ -3,19 +3,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_types import AdapterError, CliResult, LaunchSpec, Request
+from agent_types import CliResult, LaunchSpec, Request
 from cli_env import provider_env_keys
 
 from .common import executable, parse_result_event, validate
 
 display_name = "CodeBuddy"
 _ENV_OVERRIDES = {"DISABLE_AUTOUPDATER": "1", "CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+_EDIT_TOOLS = "Edit,Write,MultiEdit,NotebookEdit"
 
 
 def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     validate(request)
-    if request.mode == "write":
-        raise AdapterError("CodeBuddy 的 write 档暂不可用：CLI 的编辑工具可写入工作目录之外，命令沙箱也尚未通过验收")
     argv = [
         executable("codebuddy", "CODEBUDDY_BIN"), "-p", "--output-format", "stream-json", "--verbose",
         "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
@@ -23,6 +22,10 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     if request.mode == "read":
         argv += ["--permission-mode", "default", "--tools", "Read,Glob,Grep",
                  "--disallowedTools", "Bash,PowerShell,Write,Edit,NotebookEdit"]
+    elif request.mode == "write":
+        # 非交互任务只预授权文件编辑类工具，shell 和扩展工具不开放。
+        argv += ["--permission-mode", "acceptEdits", "--tools", f"Read,Glob,Grep,{_EDIT_TOOLS}",
+                 "--allowedTools", _EDIT_TOOLS]
     else:
         argv += ["--permission-mode", "bypassPermissions"]
     if request.model is not None:

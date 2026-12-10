@@ -8,17 +8,24 @@ import fcntl
 import json
 import logging
 import os
+import sys
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from typing import NotRequired
 
+from agent_adapters import ACCOUNT_UNTESTED
 from agent_adapters.common import effort_name, model_name
 from agent_types import AdapterError
 from cli_env import resolve_data_dir
-from agent_probes import CLIS, CatalogSnapshot, ProbeError, cli_version, probe_catalog
+from agent_probes import CLIS, CODEX_CACHE_SOURCE, CODEX_MODEL_SOURCE, CatalogSnapshot, ProbeError, cli_version, probe_catalog
+
+
+_LOG = logging.getLogger(__name__)
+_FAILED_REFRESH_RETRY_SEC = 60
 
 
 class CatalogEntry(CatalogSnapshot):
@@ -27,6 +34,7 @@ class CatalogEntry(CatalogSnapshot):
     last_attempt: float | None
     last_success: float | None
     error: str | None
+    account_tested: NotRequired[bool]
 
 
 class CatalogError(ValueError):
@@ -44,12 +52,16 @@ def _optional_strings(values):
 
 
 def _valid_entry(cli, entry):
-    if not isinstance(entry, dict) or entry.keys() != _unknown(cli).keys() or entry['cli'] != cli:
+    fields = _unknown(cli).keys()
+    if not isinstance(entry, dict) or not fields <= entry.keys() <= fields | {'source_fetched_at'}:
         return False
-    if entry['coverage'] not in ('account', 'candidates', 'session', 'unknown') or not _optional_strings(entry['efforts']):
+    if entry['cli'] != cli or entry['coverage'] not in ('account', 'cached', 'candidates', 'session', 'unknown'):
         return False
-    for key in ('last_success', 'last_attempt'):
-        if entry[key] is not None and type(entry[key]) not in (float, int):
+    if not _optional_strings(entry['efforts']):
+        return False
+    for key in ('last_success', 'last_attempt', 'source_fetched_at'):
+        value = entry.get(key)
+        if value is not None and (type(value) not in (float, int) or not 0 <= value <= sys.float_info.max):
             return False
     for key in ('source', 'default_model', 'default_effort', 'version', 'error'):
         if entry[key] is not None and not isinstance(entry[key], str):
@@ -90,11 +102,21 @@ class Catalog:
         # 写入只用原子替换，读者能在探测进行期间直接读上次的快照。
         try:
             entries = json.loads(self.path.read_bytes())
-        except (FileNotFoundError, ValueError, UnicodeError):
+        except (FileNotFoundError, ValueError, RecursionError):
             return {}
         if not isinstance(entries, dict):
             return {}
-        return {cli: entry for cli, entry in entries.items() if cli in self.clis and _valid_entry(cli, entry)}
+        valid = {}
+        for cli, entry in entries.items():
+            if cli not in CLIS or not _valid_entry(cli, entry):
+                continue
+            if cli == 'codex' and entry['source'] == CODEX_CACHE_SOURCE and entry['coverage'] != 'cached':
+                # 旧格式把磁盘回读统计为了账号刷新，无法从目录恢复真实的上游时间。
+                entry.update(coverage='cached', last_success=None, source_fetched_at=None)
+            elif cli == 'codex' and entry['source'] == CODEX_MODEL_SOURCE and entry['coverage'] == 'account':
+                entry['coverage'] = 'candidates'
+            valid[cli] = entry
+        return valid
 
     def _entry(self, cli):
         return self._read().get(cli, _unknown(cli))
@@ -116,8 +138,8 @@ class Catalog:
                     raise ProbeError('服务关闭，目录查询已取消')
             yield
 
-    def _commit(self, cli, entry):
-        with self._lock('catalog'):
+    def _commit(self, cli, entry, stop=None):
+        with self._lock('catalog', stop):
             entries = self._read()
             entries[cli] = entry
             with tempfile.NamedTemporaryFile('w', dir=self.root, encoding='utf-8', delete=False) as tmp:
@@ -141,7 +163,7 @@ class Catalog:
                 raise ProbeError('服务关闭，目录查询已取消') from exc
             code = errno.errorcode.get(exc.errno, 'IO')
             error = f'目录缓存读写失败（{code}）'
-            logging.getLogger(__name__).warning('%s %s', cli, error)
+            _LOG.warning('%s %s', cli, error)
             return {**(before or _unknown(cli)), 'last_attempt': time.time(), 'error': error}
 
     def _refresh_locked(self, cli, stop, observed_version, before):
@@ -153,14 +175,18 @@ class Catalog:
             attempted = time.time()
             version = observed_version if observed_version is not None else self._version(cli, stop=stop)
             try:
-                value = self._probe(cli, allow_fallback=entry['last_success'] is None, stop=stop)
+                value = dict(self._probe(cli, allow_fallback=entry['last_success'] is None, stop=stop))
             except ProbeError as exc:
                 if stop is not None and stop.is_set():
                     raise
                 entry.update(error=str(exc), last_attempt=attempted)
             else:
-                entry.update(value, last_success=time.time(), last_attempt=attempted, error=None, version=version)
-            self._commit(cli, entry)
+                fallback_reason = value.pop('fallback_reason', None)
+                if value['coverage'] != 'cached':
+                    entry.pop('source_fetched_at', None)
+                    entry['last_success'] = time.time()
+                entry.update(value, last_attempt=attempted, error=fallback_reason, version=version)
+            self._commit(cli, entry, stop)
             with self._version_locks[cli]:
                 self._checked[cli] = (self._clock(), version)
             return entry
@@ -178,11 +204,14 @@ class Catalog:
     def list(self, cli=None, refresh=False) -> list[CatalogEntry]:
         if cli is not None:
             self._check_cli(cli)
-            return [self.refresh(cli) if refresh else self._entry(cli)]
-        if refresh:
-            return self._all()
-        current = self._read()
-        return [current.get(key, _unknown(key)) for key in self.clis]
+            entries = [self.refresh(cli) if refresh else self._entry(cli)]
+        elif refresh:
+            entries = self._all()
+        else:
+            current = self._read()
+            entries = [current.get(key, _unknown(key)) for key in self.clis]
+        return [{**entry, 'account_tested': False} if entry['cli'] in ACCOUNT_UNTESTED else entry
+                for entry in entries]
 
     async def run_periodic(self):
         """由 MCP 生命周期创建并取消；时点锚定服务启动，取消时清理本轮 CLI。"""
@@ -195,9 +224,11 @@ class Catalog:
                 await asyncio.shield(work)
             except asyncio.CancelledError:
                 stop.set()
-                with contextlib.suppress(ProbeError):
+                with contextlib.suppress(Exception):
                     await work
                 raise
+            except Exception as exc:
+                _LOG.warning('定时刷新模型目录失败（%s）', type(exc).__name__)
             await self._sleep(max(0, next_tick - self._clock()))
 
     def _check_version(self, cli):
@@ -247,15 +278,31 @@ class Catalog:
                 effort_name(effort)
         except AdapterError as exc:
             raise CatalogError(str(exc)) from exc
+        notes = []
+        if cli in ACCOUNT_UNTESTED:
+            notes.append(f'{ACCOUNT_UNTESTED[cli]} 适配尚未经真实账号测试')
+        if request.mode in ('write', 'full') and cli in ('kimi', 'kiro'):
+            notes.append(f'模型目录来自只读配置，{request.mode} 档由自己的原生配置校验模型和推理强度')
+            return request, notes
         entry = self._entry(cli)
         version, checked = self._check_version(cli)
-        version_changed = checked and version is not None and version != entry['version']
-        if version_changed or (model_id is not None and self._match(entry, model_id, effort, require_variant=False) is None):
+        version_changed = version is not None and version != entry['version']
+        retry_due = time.time() - (entry['last_attempt'] or 0) >= _FAILED_REFRESH_RETRY_SEC
+        retry_version = version_changed and (checked or retry_due)
+        if (not entry['error'] or retry_due) and (
+            retry_version or (model_id is not None and self._match(entry, model_id, effort, require_variant=False) is None)
+        ):
             entry = self._refresh(cli, observed_version=version, before=entry)
-        notes = []
+        stale = bool(entry['error']) or entry['version'] != version or entry['coverage'] == 'cached'
         if entry['error']:
-            notes.append(('沿用上次成功目录，' if entry['last_success'] else '') + '最近刷新失败：' + entry['error'])
-        selected = self._match(entry, entry['default_model'] if model_id is None else model_id, effort)
+            retained = entry['last_success'] is not None and entry['coverage'] != 'cached'
+            notes.append(('沿用上次成功目录，' if retained else '') + '最近刷新失败：' + entry['error'])
+        if entry['coverage'] == 'cached':
+            notes.append('仅有本机缓存，当前模型和推理权限交由 CLI 判断')
+        elif entry['version'] != version:
+            notes.append('目录版本与当前 CLI 不一致，当前模型和推理权限交由 CLI 判断')
+        selected = self._match(entry, entry['default_model'] if model_id is None else model_id, effort,
+                               require_variant=not stale)
         if cli == 'doubao' and model_id is not None:
             try:
                 safe_id = model_name(selected['id'] if selected else model_id)
@@ -268,7 +315,7 @@ class Catalog:
             notes.append('目录未知，模型和推理强度交由 CLI 判断')
             return request, notes
         if model_id and selected is None:
-            if entry['coverage'] == 'account':
+            if entry['coverage'] == 'account' and not stale:
                 choices = '、'.join(m['id'] for m in entry['models'])
                 raise CatalogError('；'.join([*notes, f'{cli} 目录没有模型 {model_id}，可用模型：{choices}']))
             notes.append(f'目录里没有模型 {model_id}，由 {cli} 判断')
@@ -277,9 +324,11 @@ class Catalog:
             if allowed is None:
                 allowed = entry['efforts']
             if allowed is not None and effort not in allowed:
-                options = '、'.join(allowed) if allowed else '无可选档'
-                raise CatalogError('；'.join([*notes, f'{cli} 不支持请求的推理强度 {effort}，可选：{options}']))
-            if entry['coverage'] == 'candidates' or (cli == 'codebuddy' and (not selected or selected['efforts'] is None)):
+                if not stale and not (cli == 'codex' and entry['coverage'] == 'candidates'):
+                    options = '、'.join(allowed) if allowed else '无可选档'
+                    raise CatalogError('；'.join([*notes, f'{cli} 不支持请求的推理强度 {effort}，可选：{options}']))
+                notes.append(f'目录尚未确认推理强度 {effort}，由 {cli} 判断')
+            elif entry['coverage'] == 'candidates' or (cli == 'codebuddy' and (not selected or selected['efforts'] is None)):
                 notes.append(f'请求的推理强度为 {effort}，模型是否采用由 {cli} 决定')
         if cli == 'antigravity' and model_id and selected and model_id != selected['id']:
             notes.append(f'{model_id} 请求的推理强度 {effort} 对应 CLI 变体 {selected["id"]}')

@@ -6,6 +6,17 @@ from typing import cast
 
 from agent_types import Adapter, AdapterError
 
+# 这些适配器尚待真实账号验收，新任务须显式选择权限档位。
+ACCOUNT_UNTESTED = {
+    "qwen": "Qwen Code",
+    "kimi": "Kimi Code",
+    "trae": "TRAE CLI",
+    "opencode": "OpenCode",
+    "kiro": "Kiro CLI",
+    "grok": "Grok Build",
+    "deepseek": "DeepSeek Harness",
+}
+
 DISPLAY_NAMES = {
     "codex": "Codex",
     "copilot": "Copilot",
@@ -13,6 +24,7 @@ DISPLAY_NAMES = {
     "doubao": "豆包",
     "claude": "Claude Code",
     "codebuddy": "CodeBuddy",
+    **ACCOUNT_UNTESTED,
 }
 CLI_NAMES = tuple(DISPLAY_NAMES)
 

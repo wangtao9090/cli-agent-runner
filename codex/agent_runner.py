@@ -18,8 +18,9 @@ import threading
 import time
 
 import agent_runtime as core
-from agent_adapters import get_adapter
+from agent_adapters import ACCOUNT_UNTESTED, get_adapter
 from agent_job_io import Redactor, child_env, execute, identity, matches, orphan_tracker
+from agent_probes import require_supported_version
 from agent_types import LaunchSpec, Request
 from cli_env import (
     DATA_DIR_ENV, DIRECTORY_CLIS_ENV, DIRECTORY_DATA_DIR_ENV, DIRECTORY_FLAG,
@@ -92,12 +93,12 @@ def _binding(cli, session):
 
 
 def resolve_request(cli: str, prompt: str, cwd: str, mode: str | None = None,
-                    model=None, effort=None, session=None) -> Request:
+                    model=None, effort=None, session=None, *, worktree=False) -> Request:
     if not isinstance(prompt, str) or not prompt.strip() or "\x00" in prompt:
         raise ValueError("请提供有效的任务书 prompt")
     policy = directory_policy()
     if policy:
-        policy.check_job(cli, "read" if mode is None else mode)
+        policy.check_job(cli, "read" if mode is None else mode, worktree=worktree)
     path = core.normalize_cwd(cwd)
     if session is not None:
         record = _binding(cli, session)
@@ -110,9 +111,13 @@ def resolve_request(cli: str, prompt: str, cwd: str, mode: str | None = None,
         if not path.is_dir() or path.resolve() != path:
             raise ValueError("原会话有效工作目录已失效")
     elif mode is None:
+        if cli in ACCOUNT_UNTESTED:
+            raise ValueError(f"{ACCOUNT_UNTESTED[cli]} 的新任务须显式指定 mode：read、write 或 full")
         mode = "read" if policy else "full"
     if mode not in _MODE:
         raise ValueError("mode 可选 read、write、full")
+    if cli in ACCOUNT_UNTESTED and worktree:
+        raise ValueError(f"{ACCOUNT_UNTESTED[cli]} 暂不支持创建工作树")
     get_adapter(cli)
     if mode != "read":
         home = Path.home().resolve()
@@ -222,10 +227,9 @@ def _allocate():
 
 def start(request: Request, *, worktree: bool = False, notices: tuple[str, ...] = ()) -> str:
     policy = directory_policy()
-    if policy:
-        policy.check_job(request.cli, request.mode, worktree=worktree)
     req = resolve_request(request.cli, request.prompt, str(request.cwd), request.mode,
-                          request.model, request.effort, request.session)
+                          request.model, request.effort, request.session, worktree=worktree)
+    require_supported_version(req.cli)
     binding = _binding(req.cli, req.session) if req.session is not None else {}
     top = None if policy else core._git_toplevel(req.cwd)
     if worktree and not top:
@@ -365,7 +369,9 @@ def _finish(directory, job, result, redactor):
             try:
                 _save_session(job, result["session_id"])
             except (OSError, ValueError) as exc:
-                result.update(state="failed", error=str(exc), session_id=None)
+                result.update(state="failed", error=str(exc))
+        if result["state"] != "done":
+            result["session_id"] = None
         result["finished_at"] = time.time()
         result = redactor.clean(result)
         if result.get("answer"):
@@ -434,6 +440,10 @@ def run_job(directory):
                 break
             parsed = adapter.parse_result(attempt, code)
             result.update(asdict(parsed))
+            requires_session = req.session is not None or req.cli in ACCOUNT_UNTESTED
+            if (requires_session and not code and not parsed.error and parsed.answer
+                    and (not parsed.session_id or (req.session is not None and parsed.session_id != req.session))):
+                result.update(answer=None, session_id=None, error="CLI 没有返回预期的会话号")
             if parsed.retry_reason and req.cli == "antigravity" and req.mode == "read" and number == 1:
                 if deadline - time.monotonic() >= 60:
                     req = replace(req, prompt=req.prompt + "\n\n刚才有操作被拒绝：" + parsed.retry_reason +
@@ -552,7 +562,7 @@ def format_status(status):
     if state == "running":
         lines += [f'取结果：agent(job="{job["id"]}", wait_sec=120)', f'取消：agent(job="{job["id"]}", cancel=true)']
         return "\n".join(lines)
-    session = (result.get("session_id") or job.get("session")) if state == "done" else None
+    session = result.get("session_id") if state == "done" else None
     if session:
         lines.append(f"会话号：{session}")
     answer = result.get("answer") or ""

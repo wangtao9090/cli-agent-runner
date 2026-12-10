@@ -30,7 +30,7 @@ EXTRA_PATH_DIRS: tuple[str, ...] = (
 )
 
 
-# 派发和目录探测必须使用同一套提供方身份。Claude Code 只读本机登录。
+# 需要登录的目录探测和派发共用提供方身份。Claude Code 只读本机登录。
 _PROVIDER_ENV_KEYS = {
     "codex": ("CODEX_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"),
     "copilot": ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "COPILOT_HOME"),
@@ -38,6 +38,9 @@ _PROVIDER_ENV_KEYS = {
         "CODEBUDDY_API_KEY", "CODEBUDDY_AUTH_TOKEN", "CODEBUDDY_BASE_URL",
         "CODEBUDDY_INTERNET_ENVIRONMENT", "CODEBUDDY_CONFIG_DIR",
     ),
+    "opencode": ("XDG_DATA_HOME", "XDG_STATE_HOME"),
+    "grok": ("XAI_API_KEY",),
+    "deepseek": ("DEEPSEEK_API_KEY",),
 }
 
 
