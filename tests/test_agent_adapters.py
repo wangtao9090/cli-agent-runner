@@ -137,6 +137,7 @@ class CodexTests(AdapterTests):
         result = self.run_fake(
             events=[
                 {"type": "thread.started", "thread_id": "session-id"},
+                {"type": "turn.started"},
                 {"type": "item.completed", "item": {"type": "agent_message", "text": "fallback"}},
                 {"type": "turn.completed", "usage": {"input_tokens": 5, "output_tokens": 3, "extra": True}},
             ],
@@ -150,12 +151,29 @@ class CodexTests(AdapterTests):
         self.assertEqual(result.usage, {"input_tokens": 5, "output_tokens": 3})
         self.assertIsNone(result.error)
 
+    def test_requires_completion_and_answer_for_the_current_turn(self):
+        started = {"type": "turn.started"}
+        message = {"type": "item.completed", "item": {"type": "agent_message", "text": "先前答复"}}
+        completed = {"type": "turn.completed", "usage": {"input_tokens": 5}}
+        for name, events, detail in (
+            ("incomplete", [started, message], "没有确认本轮完成"),
+            ("new-turn-incomplete", [started, message, completed, started], "没有确认本轮完成"),
+            ("new-turn-no-answer", [started, message, completed, started, completed], "没有返回最终答复"),
+            ("failed-turn", [started, message, {"type": "turn.failed"}, completed], "报告本轮失败"),
+        ):
+            with self.subTest(case=name):
+                result = self.run_fake(events=events, last_message="先前答复")
+                self.assertIn(detail, result.error)
+                self.assertIsNone(result.answer)
+                self.assertIsNone(result.session_id)
+
     def test_failure_and_missing_usage(self):
         result = self.run_fake(
             events=[{"type": "turn.failed", "error": {"message": "protocol error"}}],
             last_message="partial answer",
         )
         self.assertEqual(result.error, "protocol error")
+        self.assertIsNone(result.answer)
         result = self.run_fake(exit_code=3, stderr="stderr detail")
         self.assertIn("stderr detail", result.error)
         self.assertIsNone(result.usage)

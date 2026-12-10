@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from typing import Any
 
@@ -25,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_WAIT_SEC = 30
 MAX_WAIT_SEC = 1500
+# 目录刷新和派发前置检查可能阻塞。取消使用独立线程执行。
+_cancel_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="runner-cancel")
 
 
 @app.list_tools()
@@ -76,6 +79,17 @@ async def list_tools() -> list[types.Tool]:
                     "cancel": {"type": "boolean", "default": False},
                 },
             },
+            outputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "job_id": {"type": "string"},
+                    "state": {"enum": ["running", "done", "failed", "timeout", "cancelled", "lost"]},
+                    "session_id": {"type": ["string", "null"]},
+                    "orphaned": {"type": "boolean"},
+                },
+                "required": ["job_id", "state", "session_id", "orphaned"],
+            },
         ),
         types.Tool(
             name="agent_models",
@@ -97,18 +111,7 @@ async def list_tools() -> list[types.Tool]:
     ]
 
 
-def dispatch(args: dict[str, Any]) -> str:
-    wait = args.get("wait_sec", DEFAULT_WAIT_SEC)
-    job = args.get("job")
-    if job:
-        if args.keys() - {"job", "wait_sec", "cancel"}:
-            raise ValueError("查询或取消已有任务时只传 job、wait_sec 或 cancel")
-        if args.get("cancel"):
-            return agent_runner.format_status(agent_runner.cancel_job(job))
-        return agent_runner.format_status(agent_runner.wait_job(job, wait))
-
-    if args.get("cancel"):
-        raise ValueError("取消需要提供 job")
+def _start_job(args: dict[str, Any]) -> str:
     if missing := [key for key in ("cli", "prompt", "cwd") if not args.get(key)]:
         raise ValueError(f"新任务缺少参数：{', '.join(missing)}")
 
@@ -123,26 +126,57 @@ def dispatch(args: dict[str, Any]) -> str:
         worktree=args.get("worktree", False),
     )
     request, notices = catalog.prepare(request)
-    job = agent_runner.start(request, worktree=args.get("worktree", False), notices=tuple(notices))
-    return agent_runner.format_status(agent_runner.wait_job(job, wait))
+    return agent_runner.start(request, worktree=args.get("worktree", False), notices=tuple(notices))
+
+
+async def dispatch(args: dict[str, Any]) -> dict[str, Any]:
+    loop = asyncio.get_running_loop()
+    job = args.get("job")
+    if job:
+        if args.keys() - {"job", "wait_sec", "cancel"}:
+            raise ValueError("查询或取消已有任务时只传 job、wait_sec 或 cancel")
+        if args.get("cancel"):
+            return await loop.run_in_executor(_cancel_workers, agent_runner.cancel_job, job)
+    else:
+        if args.get("cancel"):
+            raise ValueError("取消需要提供 job")
+        job = await asyncio.to_thread(_start_job, args)
+
+    deadline = loop.time() + args.get("wait_sec", DEFAULT_WAIT_SEC)
+    while True:
+        status = await asyncio.to_thread(agent_runner.job_status, job)
+        remaining = deadline - loop.time()
+        if status["state"] != "running" or remaining <= 0 or status["orphaned"]:
+            return status
+        await asyncio.sleep(min(remaining, .1))
 
 
 @app.call_tool()
-async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextContent]:
+async def call_tool(name: str, arguments: dict[str, Any]) -> (
+    list[types.TextContent] | tuple[list[types.TextContent], dict[str, Any]] | types.CallToolResult
+):
     try:
         if name == "agent":
-            text = await asyncio.to_thread(dispatch, arguments)
-        elif name == "agent_models":
+            status = await dispatch(arguments)
+            result = status["result"] or {}
+            text = agent_runner.format_status(status)
+            return [types.TextContent(type="text", text=text)], {
+                "job_id": status["id"],
+                "state": status["state"],
+                "session_id": result.get("session_id") if status["state"] == "done" else None,
+                "orphaned": status["orphaned"],
+            }
+        if name == "agent_models":
             entries = await asyncio.to_thread(catalog.list, arguments.get("cli"), arguments.get("refresh", False))
             text = json.dumps(entries, ensure_ascii=False)
-        else:
-            raise ValueError(f"未知工具：{name}")
+            return [types.TextContent(type="text", text=text)]
+        raise ValueError(f"未知工具：{name}")
     except ValueError as exc:
         text = f"❌ {exc}"
     except Exception as exc:
         logger.error("CLI Agent Runner 工具调用失败（%s）", type(exc).__name__)
         text = f"❌ CLI Agent Runner 内部错误（{type(exc).__name__}）"
-    return [types.TextContent(type="text", text=text)]
+    return types.CallToolResult(content=[types.TextContent(type="text", text=text)], isError=True)
 
 
 async def main() -> None:

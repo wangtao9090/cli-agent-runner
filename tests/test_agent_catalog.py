@@ -76,6 +76,7 @@ class ParserTests(unittest.TestCase):
     def test_parsers_only_copy_public_fields(self):
         codex = parse_codex({'models': [{'slug': 'blue', 'display_name': 'Blue', 'supported_reasoning_levels': [{'effort': 'swift'}], 'default_reasoning_level': 'swift', 'instructions': 'secret'}]})
         self.assertEqual(codex['models'][0]['efforts'], ['swift'])
+        self.assertEqual(codex['coverage'], 'candidates')
         claude = parse_claude({'models': [{'value': 'default', 'resolvedModel': 'blue', 'displayName': 'Blue', 'supportedEffortLevels': ['deep']}, {'value': 'plain'}], 'identity': 'secret'})
         self.assertEqual(claude['default_model'], 'blue')
         self.assertEqual(claude['models'][1]['efforts'], [])
@@ -143,13 +144,112 @@ class RefreshTests(unittest.TestCase):
         entry = self.catalog.refresh('doubao')
         self.assertEqual(entry['models'][0]['id'], 'alpha')
         self.assertIn('离线', entry['error'])
-        with self.assertRaisesRegex(CatalogError, '离线'):
-            self.catalog.validate(request('doubao', 'absent'))
+        notes = self.catalog.validate(request('doubao', 'absent', 'unconfirmed'))
+        self.assertIn('离线', ' '.join(notes))
+        self.assertIn('由 doubao 判断', ' '.join(notes))
         self.assertTrue(self.catalog.validate(request('claude', 'unknown', 'new')))
         with self.assertRaises(CatalogError):
             self.catalog.validate(request('claude', '--flag'))
         (self.root / 'catalog.json').write_text('broken')
         self.assertEqual(self.catalog.list('doubao')[0]['coverage'], 'unknown')
+
+    def test_unusable_cache_timestamp_is_discarded(self):
+        saved = self.catalog.refresh('codex')
+        saved['last_attempt'] = 10 ** 400
+        self.catalog.path.write_text(json.dumps({'codex': saved}))
+        self.assertEqual(self.catalog.list('codex')[0]['coverage'], 'unknown')
+        self.assertEqual(self.catalog.prepare(request('codex', 'alpha'))[0].model, 'alpha')
+
+    def test_version_change_failure_does_not_reject_new_effort_and_retries(self):
+        req = request('codex', 'alpha', 'new-level')
+        with patch('agent_catalog.time.time', return_value=4000) as wall:
+            self.catalog.refresh('codex')
+            with self.assertRaisesRegex(CatalogError, '不支持请求的推理强度'):
+                self.catalog.prepare(req)
+            wall.return_value = 8000
+            self.ver = '2.0'
+            self.clock += 3601
+            self.offline = True
+            for _ in range(2):
+                prepared, notes = self.catalog.prepare(req)
+                self.assertEqual(prepared, req)
+                self.assertIn('离线', ' '.join(notes))
+            self.assertEqual(self.calls, ['codex', 'codex'])
+            self.assertEqual(self.catalog.list('codex')[0]['version'], '1.0')
+            wall.return_value = 8061
+            self.offline = False
+            def new_catalog(cli, **kwargs):
+                self.calls.append(cli)
+                fresh = sample()
+                fresh['models'][0]['efforts'] = ['new-level']
+                return fresh
+            self.catalog._probe = new_catalog
+            self.assertEqual(self.catalog.prepare(req), (req, []))
+            self.assertEqual(self.catalog.list('codex')[0]['version'], '2.0')
+            with self.assertRaisesRegex(CatalogError, '不支持请求的推理强度'):
+                self.catalog.prepare(request('codex', 'alpha', 'swift'))
+
+    def test_automatic_misses_observe_failure_backoff(self):
+        def probe(cli, **kwargs):
+            self.calls.append(cli)
+            if self.offline:
+                raise ProbeError('离线')
+            if cli == 'antigravity':
+                return parse_agy('alpha-low\tAlpha Low', ' --effort choices (low|high)')
+            return sample()
+
+        cat = Catalog(self.root, probe=probe, version=lambda *a, **k: '1')
+        cases = (request('codex', 'new-model'), request('antigravity', 'alpha', 'high'))
+        with patch('agent_catalog.time.time', return_value=4000) as wall:
+            for req in cases:
+                cat.refresh(req.cli)
+            self.offline = True
+            wall.return_value = 4001
+            for req in cases:
+                for _ in range(2):
+                    prepared, notices = cat.prepare(req)
+                    self.assertEqual(prepared, req)
+                    self.assertIn('离线', ' '.join(notices))
+            self.assertCountEqual(self.calls, ['codex', 'antigravity'] * 2)
+            wall.return_value = 4062
+            for req in cases:
+                cat.prepare(req)
+            self.assertCountEqual(self.calls, ['codex', 'antigravity'] * 3)
+            # 手动调用始终可以刷新。
+            wall.return_value = 4063
+            self.assertIn('离线', cat.list('codex', refresh=True)[0]['error'])
+            self.assertEqual(self.calls.count('codex'), 4)
+
+    def test_saved_legacy_codex_file_catalog_is_advisory(self):
+        catalog = Catalog(self.root, version=lambda *a, **k: '1', probe=lambda *a, **k: sample())
+        old = catalog.refresh('codex')
+        old['source'] = 'Codex models_cache.json'
+        catalog.path.write_text(json.dumps({'codex': old}))
+        loaded = catalog.list('codex')[0]
+        self.assertEqual(loaded['coverage'], 'cached')
+        self.assertIsNone(loaded['last_success'])
+        self.assertIsNone(loaded['source_fetched_at'])
+        self.assertEqual(loaded['last_attempt'], old['last_attempt'])
+        self.assertEqual(loaded['models'], old['models'])
+        req = request('codex', 'alpha', 'new-level')
+        prepared, notes = catalog.prepare(req)
+        self.assertEqual(prepared, req)
+        self.assertIn('仅有本机缓存', ' '.join(notes))
+
+    def test_saved_legacy_codex_debug_models_are_candidates(self):
+        catalog = Catalog(self.root, version=lambda *a, **k: '1', probe=lambda *a, **k: parse_codex({
+            'models': [{'slug': 'alpha', 'supported_reasoning_levels': [{'effort': 'old-level'}]}],
+        }))
+        old = catalog.refresh('codex')
+        old['coverage'] = 'account'
+        catalog.path.write_text(json.dumps({'codex': old}))
+        loaded = catalog.list('codex')[0]
+        self.assertEqual(loaded['coverage'], 'candidates')
+        self.assertEqual(loaded['last_success'], old['last_success'])
+        for req in (request('codex', 'alpha', 'new-level'), request('codex', 'unlisted-model', 'new-level')):
+            prepared, notes = catalog.prepare(req)
+            self.assertEqual(prepared, req)
+            self.assertIn('由 codex 判断', ' '.join(notes))
 
     def test_doubao_accepts_exact_names_prefers_ids_and_reports_ambiguity(self):
         rows = [{'id': mid, 'name': name, 'efforts': ['swift']} for mid, name in (
@@ -234,12 +334,45 @@ class ProbeCommandTests(unittest.TestCase):
 
     def test_codex_native_cache_fallback_and_secret_free_failures(self):
         fake = self.fake('codex')
-        (self.root / 'models_cache.json').write_text(json.dumps({'account_id': 'PRIVATE', 'models': [{'slug': 'alpha', 'base_instructions': 'PRIVATE'}]}))
+        (self.root / 'models_cache.json').write_text(json.dumps({
+            'account_id': 'PRIVATE', 'fetched_at': '2001-01-01T00:00:00Z',
+            'models': [{'slug': 'alpha', 'base_instructions': 'PRIVATE'}],
+        }))
         with patch.dict(os.environ, {'CODEX_HOME': str(self.root)}):
             set_behavior(fake, exit_code=2, stderr='unrecognized subcommand models')
-            entry = probe_catalog('codex')
+            cat = Catalog(self.root / 'runner-state')
+            entry = cat.refresh('codex')
             self.assertIn('models_cache', entry['source'])
+            self.assertEqual(entry['coverage'], 'cached')
+            self.assertEqual(entry['source_fetched_at'], 978307200)
+            self.assertIsNone(entry['last_success'])
+            self.assertIn('不支持', entry['error'])
+            self.assertNotIn('fallback_reason', entry)
             self.assertNotIn('PRIVATE', json.dumps(entry))
+            with patch.dict(os.environ, {'CODEX_BIN': str(self.root / 'missing')}):
+                missing = cat.refresh('codex')
+            self.assertEqual(missing['coverage'], 'cached')
+            self.assertEqual(missing['source_fetched_at'], entry['source_fetched_at'])
+            self.assertIsNone(missing['last_success'])
+            self.assertIn('找不到', missing['error'])
+            self.assertGreater(missing['last_attempt'], entry['last_attempt'])
+            set_behavior(fake, routes=[
+                {'prefix': ['--version'], 'stdout': 'codex-cli 1.2.3'},
+                {'prefix': ['debug', 'models'], 'stdout': json.dumps({'models': [{'slug': 'current'}]})},
+            ])
+            found = cat.refresh('codex')
+            self.assertEqual(found['coverage'], 'candidates')
+            self.assertEqual(found['version'], '1.2.3')
+            self.assertNotIn('source_fetched_at', found)
+            self.assertIsNotNone(found['last_success'])
+            set_behavior(fake, routes=[
+                {'prefix': ['--version'], 'stdout': 'codex-cli 2.0.0'},
+                {'prefix': ['debug', 'models'], 'exit_code': 2, 'stderr': 'unrecognized subcommand models'},
+            ])
+            retained = cat.refresh('codex')
+            for key in ('models', 'source', 'version', 'last_success', 'coverage'):
+                self.assertEqual(retained[key], found[key], key)
+            self.assertIn('不支持', retained['error'])
             set_behavior(fake, exit_code=1, stderr='OAuth failed, local token PRIVATE')
             with self.assertRaisesRegex(ProbeError, '登录') as err:
                 probe_catalog('codex')
@@ -369,6 +502,19 @@ class SharingTests(unittest.TestCase):
             self.assertTrue(started.empty())
             self.assertEqual(set(json.loads((Path(directory) / 'catalog.json').read_bytes())), {'codex', 'claude'})
 
+    def test_hosts_with_different_enabled_providers_keep_each_others_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            kwargs = {'version': lambda *a, **k: '1', 'probe': lambda cli, **k: sample(cli)}
+            codex = Catalog(directory, enabled_clis=('codex',), **kwargs)
+            claude = Catalog(directory, enabled_clis=('claude',), **kwargs)
+            codex.refresh('codex')
+            claude.refresh('claude')
+            self.assertEqual(set(json.loads(codex.path.read_bytes())), {'codex', 'claude'})
+            self.assertEqual([e['models'][0]['id'] for e in codex.list()], ['codex'])
+            self.assertEqual([e['models'][0]['id'] for e in claude.list()], ['claude'])
+            with self.assertRaises(CatalogError):
+                codex.list('claude')
+
 
 class TimerTests(unittest.IsolatedAsyncioTestCase):
     async def test_start_and_monotonic_24_48_hours_even_after_manual_refresh(self):
@@ -448,7 +594,47 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
                             await task
                 self.assertTrue(any('ENOSPC' in message for message in log.output))
 
-    async def test_shutdown_stops_pending_probes(self):
+    async def test_periodic_refresh_survives_unexpected_failure_with_corrupt_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            clock = [100]
+            sleeps = asyncio.Queue()
+            wake = asyncio.Event()
+            calls = []
+
+            async def sleep(delay):
+                await sleeps.put(delay)
+                await wake.wait()
+                wake.clear()
+
+            def probe(cli, **kw):
+                calls.append(cli)
+                if len(calls) == 1:
+                    raise RuntimeError('fixture failure')
+                return sample()
+
+            cat = Catalog(directory, enabled_clis=('codex',), version=lambda *a, **k: '1',
+                          probe=probe, monotonic=lambda: clock[0], sleep=sleep)
+            # Python 3.11 拒绝超过递归限制的 JSON。构造临时损坏缓存验证启动仍会探测。
+            depth = sys.getrecursionlimit() + 100
+            cat.path.write_text('[' * depth + ']' * depth)
+            self.assertEqual(cat.list('codex')[0]['coverage'], 'unknown')
+            with self.assertLogs('agent_catalog', level='WARNING') as log:
+                task = asyncio.create_task(cat.run_periodic())
+                try:
+                    self.assertEqual(await asyncio.wait_for(sleeps.get(), 5), 86400)
+                    self.assertEqual(calls, ['codex'])
+                    clock[0] += 86400
+                    wake.set()
+                    self.assertEqual(await asyncio.wait_for(sleeps.get(), 5), 86400)
+                    self.assertEqual(calls, ['codex', 'codex'])
+                    self.assertEqual(cat.list('codex')[0]['models'][0]['id'], 'alpha')
+                finally:
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+            self.assertIn('RuntimeError', ' '.join(log.output))
+
+    async def test_shutdown_stops_pending_probes_despite_cleanup_error(self):
         with tempfile.TemporaryDirectory() as directory:
             started = threading.Event()
             stopped = threading.Event()
@@ -457,7 +643,7 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
                 if not stop.wait(5):
                     raise AssertionError('未收到关闭信号')
                 stopped.set()
-                raise ProbeError('取消')
+                raise RuntimeError('模拟探测清理失败')
             cat = Catalog(directory, probe=probe, version=lambda *a, **k:'1')
             task = asyncio.create_task(cat.run_periodic())
             self.assertTrue(await asyncio.to_thread(started.wait, 3))
@@ -465,3 +651,19 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await asyncio.wait_for(task, 2)
             self.assertTrue(stopped.is_set())
+
+    async def test_shutdown_stops_waiting_for_catalog_commit_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ready = threading.Event()
+
+            def probe(cli, **kw):
+                ready.set()
+                return sample()
+
+            cat = Catalog(directory, enabled_clis=('codex',), version=lambda *a, **k: '1', probe=probe)
+            with cat._lock('catalog'):
+                task = asyncio.create_task(cat.run_periodic())
+                self.assertTrue(await asyncio.to_thread(ready.wait, 3))
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 2)

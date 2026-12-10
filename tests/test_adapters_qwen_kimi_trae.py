@@ -173,6 +173,18 @@ class DomesticAdaptersTests(unittest.TestCase):
         self.assertEqual(result.usage, {"input_tokens": 7, "output_tokens": 3})
         self.assertIsNone(result.error)
 
+    def test_trae_does_not_accept_a_reply_without_turn_completion(self):
+        fake = make_fake_cli(self.root / "bin", "traecli")
+        set_behavior(fake, events=[
+            {"type": "thread.started", "thread_id": "trae-session"},
+            {"type": "turn.started"},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "阶段答复"}},
+        ])
+        result = self.run_fake(trae, self.launch(trae, "trae", fake))
+        self.assertEqual(result.error, "TRAE CLI 没有确认本轮完成")
+        self.assertIsNone(result.answer)
+        self.assertIsNone(result.session_id)
+
     def test_kimi_applies_plan_on_both_new_and_resumed_sessions(self):
         fake = self.make_kimi()
         for session in (None, "kimi-session"):

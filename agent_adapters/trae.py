@@ -46,9 +46,7 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
 
 def parse_result(job_dir: Path, exit_code: int) -> CliResult:
     # 2.0 使用同一套 thread / turn / item JSONL 事件。
-    result = codex.parse_result(job_dir, exit_code)
-    if result.error in {"Codex 没有返回最终答复", "Codex 报告本轮失败"}:
-        return replace(result, error=result.error.replace("Codex", display_name, 1))
+    result = codex.parse_result(job_dir, exit_code, client=display_name)
     if result.error is None and result.session_id is None:
-        return replace(result, error="TRAE CLI 没有返回可续聊的会话号")
+        return replace(result, answer=None, error="TRAE CLI 没有返回可续聊的会话号")
     return result

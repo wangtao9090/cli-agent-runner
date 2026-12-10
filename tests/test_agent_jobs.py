@@ -18,8 +18,11 @@ import agent_runner as runner
 def set_behavior(fake, **behavior):
     answer = behavior.pop("last_message", None)
     if answer is not None:
-        behavior.setdefault("events", []).append({
-            "type": "item.completed", "item": {"type": "agent_message", "text": answer}})
+        behavior.setdefault("events", []).extend([
+            {"type": "turn.started"},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": answer}},
+            {"type": "turn.completed", "usage": behavior.pop("usage", {})},
+        ])
     configure_fake(fake, **behavior)
 
 
@@ -84,8 +87,7 @@ class JobTests(unittest.TestCase):
         secret = "fake-opaque-credential-for-checks"
         answer = f"完成 {secret}\nSTATUS: done"
         set_behavior(self.fake, events=[
-            {"type": "thread.started", "thread_id": "session-test", "account": {"email": "hidden@example.invalid"}},
-            {"type": "item.completed", "item": {"type": "agent_message", "text": answer}}],
+            {"type": "thread.started", "thread_id": "session-test", "account": {"email": "hidden@example.invalid"}}],
             last_message=answer, stderr=secret)
         with patch.dict(os.environ, OPENAI_API_KEY=secret):
             job_id = self.launch("read")
@@ -106,6 +108,29 @@ class JobTests(unittest.TestCase):
             with self.subTest(cli=cli, cwd=cwd, mode=mode, session=session), self.assertRaises(ValueError):
                 runner.resolve_request(cli, "继续", str(cwd), mode, None, None, session)
 
+    def test_resume_requires_reported_session_identity(self):
+        original = "original-session"
+        set_behavior(self.fake, events=[{"type": "thread.started", "thread_id": original}], last_message="原答复")
+        first = runner.wait_job(self.launch("read"), 10)
+        self.assertEqual(first["result"]["session_id"], original)
+
+        for native_id in (None, "different-session"):
+            with self.subTest(native_id=native_id):
+                events = [] if native_id is None else [{"type": "thread.started", "thread_id": native_id}]
+                set_behavior(self.fake, events=events, last_message="无法确认归属的答复")
+                status = runner.wait_job(self.launch(session=original), 10)
+                self.assertEqual(status["state"], "failed")
+                self.assertIn("没有返回预期的会话号", status["result"]["error"])
+                self.assertIsNone(status["result"]["answer"])
+                self.assertIsNone(status["result"]["session_id"])
+                self.assertNotIn("会话号：", runner.format_status(status))
+                self.assertEqual(set(runner._sessions()["codex"]), {original})
+
+        set_behavior(self.fake, events=[{"type": "thread.started", "thread_id": original}], last_message="续聊完成")
+        resumed = runner.wait_job(self.launch(session=original), 10)
+        self.assertEqual(resumed["state"], "done")
+        self.assertEqual(resumed["result"]["session_id"], original)
+
     def test_full_git_probe_failure_never_launches_unlocked_job(self):
         fake_git = self.fake.parent / "git"
         fake_git.write_text("#!/bin/sh\necho 'fatal: permission denied' >&2\nexit 128\n")
@@ -125,8 +150,7 @@ class JobTests(unittest.TestCase):
                    "customTokenCount": "opaque-custom", "completion_tokens": {"value": "opaque-nested"},
                    "total_tokens": ["opaque-list"], "thinkingTokens": "opaque-thinking"}
         usage = {"input_tokens": 7, "outputTokens": 4, "cachedContentTokenCount": 3, **secrets}
-        usage_event = {"type": "turn.completed", "usage": usage}
-        set_behavior(self.fake, events=[usage_event], last_message="ok", stderr=json.dumps(secrets))
+        set_behavior(self.fake, last_message="ok", usage=usage, stderr=json.dumps(secrets))
         status = runner.wait_job(self.launch("read"), 10)
         self.assertEqual(status["result"]["usage"], {"input_tokens": 7, "outputTokens": 4, "cachedContentTokenCount": 3})
         self.assertNotIn("opaque-", runner.format_status(status))
@@ -197,8 +221,13 @@ class JobTests(unittest.TestCase):
         (directory / "result.json").write_text(json.dumps(result))
         (self.data / "sessions.json").write_text(json.dumps({"codex": {session: binding}}))
 
-        self.assertIn("旧任务结果", runner.format_status(runner.job_status(job)))
-        set_behavior(self.fake, last_message="已续聊")
+        previous = runner.job_status(job)
+        self.assertIn("旧任务结果", runner.format_status(previous))
+        self.assertIn(f"会话号：{session}", runner.format_status(previous))
+        previous["job"]["session"] = session
+        previous["result"].pop("session_id")
+        self.assertNotIn("会话号：", runner.format_status(previous))
+        set_behavior(self.fake, events=[{"type": "thread.started", "thread_id": session}], last_message="已续聊")
         resumed = runner.wait_job(self.launch(session=session), 10)
         self.assertEqual(resumed["state"], "done", resumed)
         self.assertEqual({key: resumed["job"][key] for key in binding}, binding)

@@ -81,30 +81,38 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     return LaunchSpec(argv, request.prompt.encode("utf-8"), provider_env_keys("codex"), env_overrides)
 
 
-def parse_result(job_dir: Path, exit_code: int) -> CliResult:
+def parse_result(job_dir: Path, exit_code: int, *, client: str = display_name) -> CliResult:
     events = output_events(read_output(job_dir / "events.jsonl"))
     session = answer = usage = error = None
-    failed = False
+    outcome = None
     for event in events:
         match event.get("type"):
             case "thread.started":
                 session = nonempty(event.get("thread_id")) or session
-            case "turn.completed":
+            case "turn.started":
+                answer = usage = error = outcome = None
+            case "turn.completed" if outcome is None:
                 usage = token_usage(event.get("usage"))
-                failed = False
+                outcome = "completed"
                 error = None
             case "turn.failed":
-                failed = True
-                error = error_message(event.get("error")) or error or "Codex 报告本轮失败"
+                outcome = "failed"
+                usage = None
+                error = error_message(event.get("error")) or error or f"{client} 报告本轮失败"
             case "error":
                 error = error_message(event) or error
-            case "item.completed":
+            case "item.completed" if outcome is None:
                 item = event.get("item")
                 if isinstance(item, dict) and item.get("type") == "agent_message":
                     answer = nonempty(item.get("text")) or answer
-    answer = nonempty(read_output(job_dir / "last_message.txt")) or answer
     if exit_code:
         error = exit_error(job_dir, exit_code, error)
-    elif not failed and answer is None:
-        error = error or nonempty(read_output(job_dir / "stderr.log")) or "Codex 没有返回最终答复"
-    return CliResult(answer, session, usage, error)
+    elif outcome is None:
+        error = error or nonempty(read_output(job_dir / "stderr.log")) or f"{client} 没有确认本轮完成"
+    elif answer is None:
+        error = error or nonempty(read_output(job_dir / "stderr.log")) or f"{client} 没有返回最终答复"
+    if error:
+        return CliResult(usage=usage, error=error)
+    # 只在当前回合已有原生答复时使用同次执行写入的 -o 正文。
+    answer = nonempty(read_output(job_dir / "last_message.txt")) or answer
+    return CliResult(answer, session, usage)

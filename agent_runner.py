@@ -367,7 +367,9 @@ def _finish(directory, job, result, redactor):
             try:
                 _save_session(job, result["session_id"])
             except (OSError, ValueError) as exc:
-                result.update(state="failed", error=str(exc), session_id=None)
+                result.update(state="failed", error=str(exc))
+        if result["state"] != "done":
+            result["session_id"] = None
         result["finished_at"] = time.time()
         result = redactor.clean(result)
         if result.get("answer"):
@@ -436,8 +438,9 @@ def run_job(directory):
                 break
             parsed = adapter.parse_result(attempt, code)
             result.update(asdict(parsed))
-            if (req.cli in ACCOUNT_UNTESTED and not code and not parsed.error and parsed.answer
-                    and (not parsed.session_id or (req.session and parsed.session_id != req.session))):
+            requires_session = req.session is not None or req.cli in ACCOUNT_UNTESTED
+            if (requires_session and not code and not parsed.error and parsed.answer
+                    and (not parsed.session_id or (req.session is not None and parsed.session_id != req.session))):
                 result.update(answer=None, session_id=None, error="CLI 没有返回预期的会话号")
             if parsed.retry_reason and req.cli == "antigravity" and req.mode == "read" and number == 1:
                 if deadline - time.monotonic() >= 60:
@@ -557,7 +560,7 @@ def format_status(status):
     if state == "running":
         lines += [f'取结果：agent(job="{job["id"]}", wait_sec=120)', f'取消：agent(job="{job["id"]}", cancel=true)']
         return "\n".join(lines)
-    session = (result.get("session_id") or job.get("session")) if state == "done" else None
+    session = result.get("session_id") if state == "done" else None
     if session:
         lines.append(f"会话号：{session}")
     answer = result.get("answer") or ""

@@ -77,6 +77,7 @@ class DirectoryServerTests(unittest.IsolatedAsyncioTestCase):
                 {"prefix": ["exec"], "events": [
                     {"type": "thread.started", "thread_id": SESSION},
                     {"type": "item.completed", "item": {"type": "agent_message", "text": "只读完成"}},
+                    {"type": "turn.completed"},
                 ]},
             ],
         )

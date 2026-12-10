@@ -10,6 +10,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import TypedDict, NotRequired
 
@@ -19,6 +20,8 @@ from agent_types import AdapterError
 from cli_env import directory_policy, find_bin, native_environment, normalized_path, provider_env_keys
 
 CLIS = CLI_NAMES
+CODEX_CACHE_SOURCE = 'Codex models_cache.json'
+CODEX_MODEL_SOURCE = 'codex debug models'
 _EXECUTABLES = {'antigravity': ('agy', 'AGY_BIN'), 'trae': ('traecli', 'TRAE_BIN'),
                 'kiro': ('kiro-cli', 'KIRO_BIN'), 'deepseek': ('dsh', 'DSH_BIN')}
 # 新版本才提供这些隔离能力。旧版本及预览版不能靠参数猜测实现。
@@ -44,6 +47,8 @@ class CatalogSnapshot(TypedDict):
     default_effort: str | None
     coverage: str
     source: str
+    source_fetched_at: NotRequired[float | None]
+    fallback_reason: NotRequired[str]
 
 
 class ProbeError(ValueError):
@@ -91,11 +96,35 @@ def snapshot(models, coverage, source, efforts=None, default=None):
                            default_model=_value(default, model_name), default_effort=default_effort)
 
 
-def parse_codex(data, source='codex debug models'):
+def parse_codex(data):
     rows = data.get('models', [])
     models = [model(row['slug'], row.get('display_name'), levels(row.get('supported_reasoning_levels'), 'effort'),
                     row.get('default_reasoning_level')) for row in rows]
-    return snapshot(models, 'account', source)
+    # 原生命令可能从远端、其内部缓存或内置清单取模型，不返回可用于判断账号权限的来源。
+    return snapshot(models, 'candidates', CODEX_MODEL_SOURCE)
+
+
+def _codex_disk_cache(path: Path, reason: str | None = None):
+    try:
+        data = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        raise ProbeError(reason or '未找到 Codex 本机模型缓存') from None
+    value = parse_codex(data)
+    fetched = None
+    raw_timestamp = data.get('fetched_at')
+    if isinstance(raw_timestamp, str):
+        try:
+            timestamp = datetime.fromisoformat(raw_timestamp)
+            if timestamp.tzinfo is not None:
+                seconds = timestamp.timestamp()
+                if seconds >= 0:
+                    fetched = seconds
+        except (ValueError, OverflowError, OSError):
+            pass
+    value.update(coverage='cached', source=CODEX_CACHE_SOURCE, source_fetched_at=fetched)
+    if reason is not None:
+        value['fallback_reason'] = reason
+    return value
 
 
 def parse_doubao(data):
@@ -416,15 +445,18 @@ def probe_catalog(cli, *, allow_fallback=True, timeout=30, stop=None):
             if cli in ACCOUNT_UNTESTED and not cmd.exe:
                 raise UnsupportedCommand('找不到 CLI 可执行文件')
             if cli == 'codex':
+                reason = None
                 if directory_policy() is None:
                     try:
                         return parse_codex(_json_document(cmd.run('debug', 'models')))
-                    except UnsupportedCommand:
-                        pass
+                    except UnsupportedCommand as exc:
+                        if not allow_fallback:
+                            raise
+                        reason = str(exc)
                 # 目录版避免 debug models 读取普通 CLI 的提供商设置，只刷新原生缓存的视图。
                 home = None if directory_policy() is not None else os.environ.get('CODEX_HOME')
-                path = Path(home or Path.home() / '.codex') / 'models_cache.json'
-                return parse_codex(json.loads(path.read_bytes()), 'Codex models_cache.json')
+                path = Path(home).expanduser() if home else Path.home() / '.codex'
+                return _codex_disk_cache(path / 'models_cache.json', reason)
             if cli == 'doubao':
                 return parse_doubao(_json_document(cmd.run('model', 'list', '--json')))
             if cli == 'copilot':
@@ -482,5 +514,5 @@ def probe_catalog(cli, *, allow_fallback=True, timeout=30, stop=None):
                 return parse_claude(_stream(cmd, cli), candidate=True, efforts=options)
         except ProbeError:
             raise
-        except (OSError, KeyError, TypeError, ValueError, AttributeError):
+        except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
             raise ProbeError('无法读取 CLI 模型目录或目录格式已变化') from None

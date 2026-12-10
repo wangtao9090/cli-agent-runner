@@ -35,6 +35,20 @@ BINARIES = {
 UNTESTED_CLIS = {"qwen", "kimi", "trae", "opencode", "kiro", "grok", "deepseek"}
 CLI_NAMES = {"codex", "copilot", "antigravity", "doubao", "claude", "codebuddy"} | UNTESTED_CLIS
 SESSION = "00000000-1111-4222-8333-444444444444"
+_SINGLE_WORKER_SERVER = """
+import asyncio
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+sys.path.insert(0, sys.argv[1])
+from server import main
+
+async def run():
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
+    await main()
+
+asyncio.run(run())
+"""
 
 
 class StdioServerTests(unittest.IsolatedAsyncioTestCase):
@@ -51,7 +65,7 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
             helpers.set_behavior(binary, read_stdin=False, exit_code=1)
         self.set_codex()
 
-    def set_codex(self, *, model="fixture-model", probe_sleep=0, task_sleep=0):
+    def set_codex(self, *, model="fixture-model", probe_sleep=0, task_sleep=0, task_exit_code=0):
         helpers.set_behavior(
             self.bins["CODEX_BIN"],
             routes=[
@@ -70,9 +84,10 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
                     {"type": "turn.completed", "usage": {"input_tokens": 3, "output_tokens": 2}}],
             last_message="完成\nSTATUS: done",
             sleep=task_sleep,
+            exit_code=task_exit_code,
         )
 
-    async def with_session(self, body, *, default_data_dir=False, extra_env=None):
+    async def with_session(self, body, *, default_data_dir=False, extra_env=None, single_worker=False):
         inherited = {k: v for k, v in os.environ.items() if not k.startswith(("CLI_AGENT_RUNNER_", "AI_CREW_"))}
         env = {**inherited, **{k: str(v) for k, v in self.bins.items()},
                "CODEX_HOME": str(self.tmp / "codex-home"), **(extra_env or {})}
@@ -81,7 +96,8 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
         else:
             env["CLI_AGENT_RUNNER_DATA_DIR"] = str(self.tmp / "state")
         root = Path(os.environ.get("CLI_AGENT_RUNNER_TEST_SERVER_DIR", ROOT))
-        params = StdioServerParameters(command=sys.executable, args=[str(root / "server.py")], env=env)
+        args = ["-c", _SINGLE_WORKER_SERVER, str(root)] if single_worker else [str(root / "server.py")]
+        params = StdioServerParameters(command=sys.executable, args=args, env=env)
 
         async def run():
             async with stdio_client(params) as (read, write):
@@ -119,6 +135,7 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
                     with self.subTest(cli=cli, options=options):
                         result = await session.call_tool("agent", {**base, **options})
                         self.assertIn("只支持显式", self.text(result))
+                        self.assertTrue(result.isError)
 
         await self.with_session(body)
         self.assertFalse((self.tmp / "state" / "jobs").exists())
@@ -273,18 +290,23 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_stdio_resume_inherits_recorded_mode(self):
         async def body(session):
             args = {"cli": "codex", "prompt": "继续", "cwd": str(self.repo), "wait_sec": 10}
-            first = self.text(await session.call_tool("agent", {**args, "mode": "write"}))
-            self.assertIn(SESSION, first)
-            refused = self.text(await session.call_tool("agent", {
+            first = await session.call_tool("agent", {**args, "mode": "write"})
+            self.assertEqual(first.structuredContent["session_id"], SESSION)
+            self.assertIn(SESSION, self.text(first))
+            refused = await session.call_tool("agent", {
                 **args, "session": SESSION, "mode": "full",
-            }))
-            resumed = self.text(await session.call_tool("agent", {**args, "session": SESSION}))
+            })
+            self.assertTrue(refused.isError)
+            resumed = await session.call_tool("agent", {**args, "session": SESSION})
+            self.assertFalse(resumed.isError)
+            self.assertEqual(resumed.structuredContent["state"], "done")
+            self.assertEqual(resumed.structuredContent["session_id"], SESSION)
             return refused, resumed
 
         refused, resumed = await self.with_session(body)
-        self.assertTrue(refused.startswith("❌ "), refused)
-        self.assertIn("✅ Codex 完成", resumed)
-        self.assertIn("write", resumed)
+        self.assertTrue(self.text(refused).startswith("❌ "), refused)
+        self.assertIn("✅ Codex 完成", self.text(resumed))
+        self.assertIn("write", self.text(resumed))
         resume, = [c for c in helpers.read_calls(self.bins["CODEX_BIN"]) if "resume" in c["argv"]]
         self.assertIn('sandbox_mode="workspace-write"', resume["argv"])
         self.assertNotIn("danger-full-access", " ".join(resume["argv"]))
@@ -300,12 +322,30 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
             quick = await asyncio.wait_for(session.call_tool("agent", {
                 "job": "ag-20261208-000000-abcdef", "wait_sec": 0,
             }), timeout=2)
+            self.assertTrue(quick.isError)
             self.assertFalse(pending.done())
             return self.text(quick), self.text(await pending)
 
         quick, completed = await self.with_session(body)
         self.assertTrue(quick.startswith("❌ "), quick)
         self.assertIn("✅ Codex 完成", completed)
+
+    async def test_stdio_retrieves_failed_job_as_a_valid_result(self):
+        self.set_codex(task_exit_code=9)
+
+        async def body(session):
+            result = await session.call_tool("agent", {
+                "cli": "codex", "prompt": "读样例", "cwd": str(self.repo), "mode": "read", "wait_sec": 10,
+            })
+            self.assertFalse(result.isError)
+            self.assertEqual(result.structuredContent["state"], "failed")
+            self.assertIsNone(result.structuredContent["session_id"])
+            self.assertIn("Codex 失败", self.text(result))
+            again = await session.call_tool("agent", {"job": result.structuredContent["job_id"], "wait_sec": 0})
+            self.assertFalse(again.isError)
+            self.assertEqual(again.structuredContent, result.structuredContent)
+
+        await self.with_session(body)
 
     async def test_stdio_catalog_refresh_and_cached_read(self):
         async def body(session):
@@ -343,19 +383,39 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
 
         await self.with_session(verify)
 
-    async def test_stdio_submit_with_zero_wait_and_cancel(self):
+    async def test_stdio_long_waits_leave_room_for_refresh_and_cancel(self):
         self.set_codex(task_sleep=15)
 
         async def body(session):
-            accepted = self.text(await session.call_tool("agent", {
+            accepted = await session.call_tool("agent", {
                 "cli": "codex", "prompt": "开始任务", "cwd": str(self.repo), "mode": "read", "wait_sec": 0,
-            }))
-            job_match = re.search(r"\bag-\d{8}-\d{6}-[a-f0-9]{6}\b", accepted)
-            self.assertIsNotNone(job_match, accepted)
-            return self.text(await session.call_tool("agent", {"job": job_match.group(), "cancel": True}))
+            })
+            job = accepted.structuredContent["job_id"]
+            self.assertEqual(accepted.structuredContent["state"], "running")
+            self.assertIsNone(accepted.structuredContent["session_id"])
+            self.assertIn(job, self.text(accepted))
+            waits = [asyncio.create_task(session.call_tool("agent", {"job": job, "wait_sec": 30})) for _ in range(2)]
+            try:
+                await asyncio.sleep(.3)
+                models = await asyncio.wait_for(
+                    session.call_tool("agent_models", {"cli": "codex", "refresh": True}), timeout=5,
+                )
+                self.assertFalse(models.isError)
+                self.assertTrue(all(not waiter.done() for waiter in waits))
+                cancelled = await asyncio.wait_for(session.call_tool("agent", {"job": job, "cancel": True}), timeout=8)
+                again = await session.call_tool("agent", {"job": job, "cancel": True})
+                done = await asyncio.wait_for(asyncio.gather(*waits), timeout=3)
+                for result in (cancelled, again, *done):
+                    self.assertFalse(result.isError)
+                    self.assertEqual(result.structuredContent["job_id"], job)
+                    self.assertEqual(result.structuredContent["state"], "cancelled")
+                    self.assertIn("取消", self.text(result))
+            finally:
+                for waiter in waits:
+                    waiter.cancel()
+                await asyncio.gather(*waits, return_exceptions=True)
 
-        cancelled = await self.with_session(body)
-        self.assertIn("取消", cancelled)
+        await self.with_session(body, single_worker=True)
 
 
 if __name__ == "__main__":

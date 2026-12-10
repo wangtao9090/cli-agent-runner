@@ -89,7 +89,7 @@ A new `agent` job requires `cli`, a complete `prompt`, and an absolute `cwd`. Th
 {"cli":"codex","mode":"read","cwd":"/absolute/project","prompt":"Read the README, summarize the local verification steps, and identify what still lacks verification.","wait_sec":0}
 ```
 
-The response provides a job ID. `wait_sec` defaults to 30 seconds and accepts values from 0 to 1500. The job continues running after this wait ends. The job runtime limit is configured separately. Use the job ID to check progress, wait again, or cancel.
+The response provides a job ID. `wait_sec` defaults to 30 seconds and accepts values from 0 to 1500. The job continues running after a wait ends or the caller stops waiting. The job runtime limit is configured separately. Use the job ID to check progress, wait again, or cancel.
 
 ```json
 {"job":"ag-YYYYMMDD-HHMMSS-xxxxxx","wait_sec":30}
@@ -105,7 +105,9 @@ If the CLI returns a session ID, use the same `cli`, the effective `cwd` from th
 {"cli":"codex","cwd":"/absolute/effective-directory","session":"previous-session-id","prompt":"Continue investigating the verification gaps you identified."}
 ```
 
-The result includes the CLI, permission mode, job ID, and status. It also includes any available session ID, model, requested reasoning effort, usage, and file changes. For responses longer than 80 lines, the result shows the first 40 lines and the path to the full output.
+The text result includes the CLI, permission mode, job ID, status, and any available session ID, model, requested reasoning effort, usage, and file changes. For responses longer than 80 lines, it shows the first 40 lines and the path to the full output.
+
+MCP clients can read `job_id`, `state`, `session_id`, and `orphaned` from `structuredContent`. A successful query can return a job whose state is `failed`, `timeout`, `cancelled`, or `lost`. A failed tool call, such as a request for an unknown job, returns `isError: true` with a text explanation.
 
 ## Permissions and Git worktrees
 
@@ -144,7 +146,7 @@ The server refreshes each CLI's catalog in the background every time it starts, 
 {"refresh":true}
 ```
 
-Omitting `refresh` reads the cache. If a refresh fails, the server keeps the last successful catalog and reports the latest status and reason. Models and reasoning efforts come from the local CLIs. The catalog can be refreshed independently of CLI Agent Runner updates.
+Omitting `refresh` reads the cache. If a refresh fails, the server keeps the last successful catalog and reports the latest status and reason. Codex reports `candidates` for its CLI model list, which can include cached or bundled models. A direct read of the Codex disk cache reports `coverage: "cached"` and gives the original fetch time in `source_fetched_at` when available. Reading that file does not advance `last_success`. Codex and any CLI with a stale catalog make the final decision on model and reasoning-level availability.
 
 ## Local data and configuration
 
@@ -158,7 +160,7 @@ The server expands `~` in custom data paths and uses the same resolved path for 
 
 To migrate the default directory, stop the MCP server in each client, back up the old directory, and rename it to `~/.claude/cli-agent-runner` when the destination does not exist. If any retained job worktree or session working directory is inside the old directory, keep that path and configure it with `CLI_AGENT_RUNNER_DATA_DIR` to preserve the working directory.
 
-Claude Code and Codex each run their own MCP server process. If both use the same data directory, they share job records, registered sessions, and the model catalog cache.
+Claude Code and Codex each run their own MCP server process. If both use the same data directory, they share job records, registered sessions, and the model catalog cache. Configure separate data directories for hosts that run the same CLI under different accounts.
 
 ## License
 
