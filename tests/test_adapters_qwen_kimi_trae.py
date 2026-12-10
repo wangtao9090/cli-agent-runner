@@ -23,6 +23,9 @@ from pathlib import Path
 
 assert sys.argv[1:] == ["acp"], sys.argv
 write_mode = os.environ["KIMI_CODE_HOME"].endswith("kimi-write")
+full_mode = os.environ["KIMI_CODE_HOME"].endswith("kimi-full")
+native_mode = "auto" if full_mode else "default" if write_mode else "plan"
+other_mode = "plan" if full_mode else "auto"
 
 
 def send(**message):
@@ -42,10 +45,10 @@ def callback(request_id, method, **params):
 
 initialize = receive()
 assert initialize["method"] == "initialize"
-assert initialize["params"]["clientCapabilities"] == {
+assert initialize["params"]["clientCapabilities"] == ({} if full_mode else {
     "fs": {"readTextFile": True, "writeTextFile": True},
     "terminal": True,
-}
+})
 send(id=initialize["id"], result={"protocolVersion": 1, "agentCapabilities": {"loadSession": True}})
 opened = receive()
 cwd = Path(opened["params"]["cwd"])
@@ -60,12 +63,12 @@ if opened["method"] == "session/load":
 else:
     assert opened["method"] == "session/new"
     send(id=opened["id"], result={"sessionId": session})
-for option, value in (("mode", "default" if write_mode else "plan"), ("model", "kimi-code/model"), ("thinking", "high")):
+for option, value in (("mode", native_mode), ("model", "kimi-code/model"), ("thinking", "high")):
     setting = receive()
     assert setting["method"] == "session/set_config_option"
     assert setting["params"] == {"sessionId": session, "configId": option, "value": value}
     if (cwd / "reject-config").exists():
-        send(id=setting["id"], result={"configOptions": [{"id": option, "currentValue": "auto"}]})
+        send(id=setting["id"], result={"configOptions": [{"id": option, "currentValue": other_mode}]})
         sys.stdin.read()
         sys.exit(0)
     send(id=setting["id"], result={"configOptions": [{"id": option, "currentValue": value}]})
@@ -75,13 +78,18 @@ assert prompt["method"] == "session/prompt"
 assert prompt["params"] == {"sessionId": session, "prompt": [{"type": "text", "text": "任务书\n第二行"}]}
 if (cwd / "change-mode").exists():
     send(method="session/update", params={"sessionId": session, "update": {
-        "sessionUpdate": "config_option_update", "configOptions": [{"id": "mode", "currentValue": "auto"}],
+        "sessionUpdate": "config_option_update", "configOptions": [{"id": "mode", "currentValue": other_mode}],
     }})
     sys.stdin.read()
     sys.exit(0)
-assert callback("read", "fs/read_text_file", sessionId=session, path=str(cwd / "sample.txt"), line=2, limit=1)["result"] == {
-    "content": "乙\n",
-}
+if full_mode:
+    target = cwd.parent / "native-full.txt"
+    with target.open("a") as stream:
+        stream.write("全权限样本\n")
+else:
+    assert callback("read", "fs/read_text_file", sessionId=session, path=str(cwd / "sample.txt"), line=2, limit=1)["result"] == {
+        "content": "乙\n",
+    }
 for filename in ("../outside.txt", "link.txt"):
     assert "error" in callback("outside", "fs/read_text_file", sessionId=session, path=str(cwd / filename))
 assert "error" in callback("wrong-session", "fs/read_text_file", sessionId="other", path=str(cwd / "sample.txt"))
@@ -325,6 +333,28 @@ class DomesticAdaptersTests(unittest.TestCase):
                 finally:
                     switch.unlink()
 
+    def test_kimi_full_uses_native_auto_without_host_filesystem_or_terminal(self):
+        fake = self.make_kimi()
+        opts = {"model": "kimi-code/model", "effort": "high"}
+        self.launch(kimi, "kimi", fake, mode="read", **opts)
+        self.launch(kimi, "kimi", fake, mode="write", **opts)
+        profiles = [self.profile, self.profile.with_name("kimi-write")]
+        previous = [(profile / "config.toml").read_bytes() for profile in profiles]
+        for session in (None, "kimi-session"):
+            spec = self.launch(kimi, "kimi", fake, mode="full", session=session, **opts)
+            self.assertEqual(spec.argv[-2:], ["--mode", "full"])
+            full = Path(spec.env_overrides["KIMI_CODE_HOME"])
+            self.assertEqual(full, self.profile.with_name("kimi-full"))
+            self.assertNotIn("[tools]", (full / "config.toml").read_text())
+            result = self.run_fake(kimi, spec)
+            self.assertIsNone(result.error)
+            self.assertEqual(result.session_id, "kimi-session")
+        self.assertEqual((self.root / "native-full.txt").read_text(), "全权限样本\n全权限样本\n")
+        self.assertEqual([(profile / "config.toml").read_bytes() for profile in profiles], previous)
+        (self.cwd / "change-mode").touch()
+        failed = self.run_fake(kimi, spec)
+        self.assertIn("离开了全权限 Auto", failed.error)
+
     def make_kimi(self) -> Path:
         fake = self.root / "fake-kimi"
         fake.write_text(f"#!{sys.executable}\n" + _FAKE_KIMI, encoding="utf-8")
@@ -335,10 +365,57 @@ class DomesticAdaptersTests(unittest.TestCase):
         (self.cwd / "link.txt").symlink_to(outside)
         return fake
 
-    def test_qwen_and_trae_reject_full_before_binary_lookup(self):
-        for name, module in (("qwen", qwen), ("trae", trae)):
-            with self.subTest(name=name), self.assertRaisesRegex(AdapterError, "仅支持 read 和 write"):
-                self.launch(module, name, self.root / "missing-bin", mode="full")
+    def test_qwen_full_enables_native_execution_on_new_and_resumed_sessions(self):
+        fake = make_fake_cli(self.root / "bin", "qwen")
+        for session in (None, "qwen-session"):
+            with self.subTest(session=session):
+                target = "qwen-full-new.txt" if session is None else "qwen-full-resumed.txt"
+                set_behavior(fake, write_files={f"../{target}": "qwen full fixture"}, events=[{
+                    "type": "result", "subtype": "success", "is_error": False,
+                    "session_id": "qwen-session", "result": "完成",
+                }])
+                spec = self.launch(qwen, "qwen", fake, mode="full", session=session)
+                result = self.run_fake(qwen, spec)
+                self.assertEqual(spec.argv[spec.argv.index("--approval-mode") + 1], "yolo")
+                self.assertIn("--safe-mode", spec.argv)
+                self.assertNotIn("--sandbox", spec.argv)
+                self.assertNotIn("--exclude-tools", spec.argv)
+                self.assertEqual(spec.env_overrides["QWEN_SANDBOX"], "false")
+                if session is None:
+                    self.assertNotIn("--resume", spec.argv)
+                else:
+                    self.assertEqual(spec.argv[-2:], ["--resume", session])
+                self.assertEqual((self.root / target).read_text(), "qwen full fixture")
+                self.assertEqual((result.answer, result.session_id, result.error), ("完成", "qwen-session", None))
+
+    def test_trae_full_bypasses_native_sandbox_on_new_and_resumed_sessions(self):
+        fake = make_fake_cli(self.root / "bin", "traecli")
+        for session in (None, "trae-session"):
+            with self.subTest(session=session):
+                target = "trae-full-new.txt" if session is None else "trae-full-resumed.txt"
+                set_behavior(fake, write_files={f"../{target}": "trae full fixture"}, events=[
+                    {"type": "thread.started", "thread_id": "trae-session"},
+                    {"type": "item.completed", "item": {"type": "agent_message", "text": "完成"}},
+                    {"type": "turn.completed"},
+                ])
+                spec = self.launch(trae, "trae", fake, mode="full", session=session)
+                result = self.run_fake(trae, spec)
+                self.assertIn("--dangerously-bypass-approvals-and-sandbox", spec.argv)
+                self.assertNotIn("--sandbox", spec.argv)
+                self.assertFalse(any(flag.startswith(("sandbox_mode=", "default_permissions=")) for flag in spec.argv))
+                self.assertIn("--ignore-user-config", spec.argv)
+                self.assertIn("mcp_servers={}", spec.argv)
+                self.assertEqual([name for flag, name in zip(spec.argv, spec.argv[1:]) if flag == "--disable"],
+                                 ["hooks", "plugins"])
+                if session is None:
+                    self.assertEqual(spec.argv[1:3], ["exec", "--json"])
+                    self.assertEqual(spec.argv[-3:], ["--color", "never", "-"])
+                else:
+                    self.assertEqual(spec.argv[1:3], ["exec", "resume"])
+                    self.assertNotIn("--color", spec.argv)
+                    self.assertEqual(spec.argv[-2:], [session, "-"])
+                self.assertEqual((self.root / target).read_text(), "trae full fixture")
+                self.assertEqual((result.answer, result.session_id, result.error), ("完成", "trae-session", None))
 
 
 if __name__ == "__main__":

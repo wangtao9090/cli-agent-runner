@@ -281,8 +281,8 @@ class Catalog:
         notes = []
         if cli in ACCOUNT_UNTESTED:
             notes.append(f'{ACCOUNT_UNTESTED[cli]} 适配尚未经真实账号测试')
-        if request.mode == 'write' and cli in ('kimi', 'kiro'):
-            notes.append('模型目录来自只读配置，写入任务由自己的原生配置校验模型和推理强度')
+        if request.mode in ('write', 'full') and cli in ('kimi', 'kiro'):
+            notes.append(f'模型目录来自只读配置，{request.mode} 档由自己的原生配置校验模型和推理强度')
             return request, notes
         entry = self._entry(cli)
         version, checked = self._check_version(cli)

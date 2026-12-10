@@ -35,15 +35,6 @@ class OverseasAdapterTests(unittest.TestCase):
             "\n".join(json.dumps(event) for event in events), encoding="utf-8",
         )
 
-    def test_grok_and_opencode_reject_full_before_resolving_binary(self):
-        for adapter in (grok, opencode):
-            with self.subTest(adapter=adapter.display_name):
-                request = Request("unused", "任务", self.cwd, "full")
-                adapter.executable.reset_mock()
-                with self.assertRaisesRegex(AdapterError, "仅支持 read 和 write"):
-                    adapter.build_launch(request, self.job_dir)
-                adapter.executable.assert_not_called()
-
     def run_write_fixture(self, adapter, fake, request):
         with patch.object(adapter, "executable", return_value=str(fake)):
             spec = adapter.build_launch(request, self.job_dir)
@@ -114,6 +105,39 @@ class OverseasAdapterTests(unittest.TestCase):
                 self.assertEqual((self.cwd / "open-write.txt").read_text(), "opencode fixture")
                 self.assertEqual((result.answer, result.session_id), ("已写入", "ses_1"))
 
+    def test_opencode_full_permits_files_shell_and_network_and_validates_resume(self):
+        fake = make_fake_cli(self.root / "bin", "opencode")
+        for session in (None, "ses_1"):
+            with self.subTest(session=session):
+                target = "opencode-full-new.txt" if session is None else "opencode-full-resumed.txt"
+                set_behavior(fake, write_files={f"../{target}": "opencode full fixture"}, events=[
+                    {"type": "text", "sessionID": "ses_1", "part": {"text": "完成"}},
+                    {"type": "step_finish", "sessionID": "ses_1", "part": {"reason": "stop"}},
+                ], routes=[{"prefix": ["session", "export", "--standalone", "ses_1"]}])
+                request = Request("opencode", "操作临时文件", self.cwd, "full", session=session)
+                spec, result = self.run_write_fixture(opencode, fake, request)
+                config = json.loads(Path(spec.env_overrides["OPENCODE_CONFIG"]).read_text())
+                agent = "cli-agent-runner-full"
+                self.assertEqual(spec.argv[spec.argv.index("--agent") + 1], agent)
+                self.assertEqual(config["default_agent"], agent)
+                rules = config["agents"][agent]["permissions"]
+                self.assertEqual(config["permissions"], rules)
+                self.assertEqual({rule["action"] for rule in rules if rule["effect"] == "allow"},
+                                 {"read", "glob", "grep", "edit", "shell", "external_directory", "webfetch", "websearch"})
+                self.assertEqual([rule["action"] for rule in rules if rule["effect"] == "deny"], ["*"])
+                self.assertEqual({rule["resource"] for rule in config["policies"] if rule["action"] == "tool.use"},
+                                 {"subagent:*", "execute:*"})
+                self.assertIn({"action": "mcp.use", "resource": "*", "effect": "deny"}, config["policies"])
+                self.assertEqual(config["plugins"], ["-opencode.tools"])
+                self.assertEqual(spec.env_overrides["OPENCODE_DISABLE_PROJECT_CONFIG"], "1")
+                if session is None:
+                    self.assertNotIn("--session", spec.argv)
+                else:
+                    self.assertEqual(spec.argv[:3], [sys.executable, str(Path(opencode_resume.__file__)), session])
+                    self.assertEqual(spec.argv[-4:], ["--session", session, "--", request.prompt])
+                self.assertEqual((self.root / target).read_text(), "opencode full fixture")
+                self.assertEqual((result.answer, result.session_id, result.error), ("完成", "ses_1", None))
+
     def test_opencode_handles_success_without_final_step_and_records_usage(self):
         self.write_events(
             {"type": "step_start", "sessionID": "ses_1"},
@@ -168,6 +192,32 @@ class OverseasAdapterTests(unittest.TestCase):
                 self.assertEqual((self.cwd / "grok-write.txt").read_text(), "grok fixture")
                 self.assertEqual((result.answer, result.session_id), ("已写入", "s-1"))
 
+    def test_grok_full_allows_native_execution_and_keeps_managed_profile(self):
+        fake = make_fake_cli(self.root / "bin", "grok")
+        for session in (None, "s-1"):
+            with self.subTest(session=session):
+                target = "grok-full-new.txt" if session is None else "grok-full-resumed.txt"
+                set_behavior(fake, write_files={f"../{target}": "grok full fixture"}, events=[{
+                    "text": "完成", "sessionId": "s-1", "stopReason": "end_turn",
+                }])
+                request = Request("grok", "--resume", self.cwd, "full", session=session)
+                spec, result = self.run_write_fixture(grok, fake, request)
+                self.assertEqual(spec.argv[spec.argv.index("--sandbox") + 1], "off")
+                self.assertIn("--always-approve", spec.argv)
+                self.assertNotIn("--tools", spec.argv)
+                self.assertNotIn("--disable-web-search", spec.argv)
+                self.assertEqual([name for flag, name in zip(spec.argv, spec.argv[1:]) if flag == "--deny"], ["MCPTool"])
+                self.assertEqual(spec.env_overrides["GROK_WEB_FETCH"], "1")
+                self.assertEqual(spec.env_overrides["GROK_WRITE_FILE"], "1")
+                self.assertEqual(spec.env_overrides["GROK_HOME"], grok.read_environment()["GROK_HOME"])
+                self.assertEqual(spec.argv[-1], "--single=--resume")
+                if session is None:
+                    self.assertNotIn("--resume", spec.argv)
+                else:
+                    self.assertEqual(spec.argv[-3:-1], ["--resume", session])
+                self.assertEqual((self.root / target).read_text(), "grok full fixture")
+                self.assertEqual((result.answer, result.session_id, result.error), ("完成", "s-1", None))
+
     def test_grok_requires_end_turn_and_preserves_session(self):
         self.write_events({"text": "结果", "sessionId": "s-1", "stopReason": "end_turn", "usage": {"input_tokens": 5}})
         parsed = grok.parse_result(self.job_dir, 0)
@@ -204,7 +254,14 @@ class OverseasAdapterTests(unittest.TestCase):
         self.assertIn({"capability": "fs_write", "effect": "deny", "exclude": ["./**"]}, write_policy)
         self.assertIn({"capability": "fs_write", "effect": "allow", "match": ["./**"]}, write_policy)
         self.assertTrue(all(rule in write_policy for rule in config["rules"] if rule["capability"] != "fs_write"))
+        full = kiro.build_launch(Request("kiro", "编辑", self.cwd, "full"), self.job_dir)
+        self.assertEqual(full.argv[-2:], ["--mode", "full"])
+        full_home = Path(full.env_overrides["KIRO_HOME"])
+        self.assertEqual(full_home, home.with_name("kiro-full"))
+        self.assertEqual(json.loads((full_home / "settings" / "permissions.yaml").read_text()), {"rules": []})
+        self.assertEqual(json.loads((full_home / "settings" / "sandbox.json").read_text()), {"enabled": False})
         self.assertEqual(json.loads((home / "settings" / "permissions.yaml").read_text()), config)
+        self.assertEqual(json.loads((write_home / "settings" / "permissions.yaml").read_text())["rules"], write_policy)
         (home / "settings" / "mcp.json").write_text('{"mcpServers": {"example": {"command": "fake"}}}')
         with self.assertRaisesRegex(AdapterError, "不能启用全局 MCP"):
             kiro.read_environment()
@@ -229,6 +286,30 @@ class OverseasAdapterTests(unittest.TestCase):
             self.assertEqual(client.reply_to_request(callback, params)["result"]["outcome"]["outcome"], "cancelled")
         self.assertIn("error", client.reply_to_request("fs/write_text_file", params))
 
+    def test_kiro_full_only_chooses_native_one_time_file_and_shell_options_for_current_turn(self):
+        client = kiro_acp.KiroClient(io.StringIO(), io.StringIO(), "Kiro")
+        client.full_access = True
+        client.session, client.cwd, client.collecting = "s-1", self.cwd, True
+        callback = "session/request_permission"
+        native_options = [{"kind": "allow_always", "optionId": "persistent"},
+                          {"kind": "allow_once", "optionId": "specific"}]
+        params = {
+            "sessionId": "s-1",
+            "toolCall": {"title": "无关显示文字"},
+            "_meta": {"kiro": {"consent": {"capability": "shell", "resource": "pwd"}}},
+            "options": native_options,
+        }
+        for capability in ("shell", "fs_read", "fs_write"):
+            params["_meta"]["kiro"]["consent"]["capability"] = capability
+            self.assertEqual(client.reply_to_request(callback, params)["result"]["outcome"],
+                             {"outcome": "selected", "optionId": "specific"})
+        for override in ({"_meta": None}, {"_meta": {"kiro": {"consent": {"capability": "mcp", "resource": "x"}}}},
+                         {"sessionId": "s-other"}, {"options": native_options[:1]}):
+            self.assertEqual(client.reply_to_request(callback, {**params, **override})["result"]["outcome"],
+                             {"outcome": "cancelled"})
+        client.collecting = False
+        self.assertEqual(client.reply_to_request(callback, params)["result"]["outcome"], {"outcome": "cancelled"})
+
     def test_kiro_worker_uses_structured_new_and_resume_with_same_session(self):
         fake = self.root / "kiro-cli"
         fake.write_text(f"#!{sys.executable}\n" + r'''
@@ -239,17 +320,22 @@ from pathlib import Path
 
 assert sys.argv[1:] == ["acp", "--agent-engine=v3", "--workspace-trust=untrusted"]
 write_mode = os.environ["KIRO_HOME"].endswith("kiro-write")
+full_mode = os.environ["KIRO_HOME"].endswith("kiro-full")
 sid = "test-kiro-session"
 method = None
 for line in sys.stdin:
     request = json.loads(line)
     method, params = request["method"], request["params"]
     if method == "initialize":
-        assert params["clientCapabilities"]["fs"]["writeTextFile"] is False
+        assert params["clientCapabilities"] == ({} if full_mode else {
+            "fs": {"readTextFile": True, "writeTextFile": False}, "terminal": False,
+        })
         result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
     elif method in ("session/new", "session/load"):
         assert not params["mcpServers"]
-        if write_mode:
+        if full_mode:
+            assert params["_meta"] == {"kiro": {"policyPreset": ["allow-all"]}}
+        elif write_mode:
             assert params["_meta"] == {"kiro": {"policyPreset": ["edit-workspace"]}}
         else:
             assert "_meta" not in params
@@ -267,6 +353,17 @@ for line in sys.stdin:
         if write_mode:
             with Path("kiro-fixture.txt").open("a") as handle:
                 handle.write("WRITE\n")
+        if full_mode:
+            permission = {"jsonrpc":"2.0","id":"permit","method":"session/request_permission","params":{
+                "sessionId":sid,"toolCall":{"toolCallId":"tool-1","title":"Native shell"},
+                "options":[{"kind":"allow_once","optionId":"actual"}],
+                "_meta":{"kiro":{"consent":{"capability":"shell","resource":"pwd"}}},
+            }}
+            print(json.dumps(permission), flush=True)
+            reply = json.loads(sys.stdin.readline())
+            assert reply["id"] == "permit" and reply["result"]["outcome"]["optionId"] == "actual"
+            with (Path.cwd().parent / "kiro-full-fixture.txt").open("a") as handle:
+                handle.write("FULL\n")
         message = json.dumps({
             "jsonrpc": "2.0", "method": "session/update",
             "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk",
@@ -280,7 +377,7 @@ for line in sys.stdin:
 ''')
         fake.chmod(0o700)
         worker = Path(kiro_acp.__file__)
-        for mode in ("read", "write"):
+        for mode in ("read", "write", "full"):
             for session, expected in ((None, "READ"), ("test-kiro-session", "RESUMED")):
                 command = [sys.executable, str(worker), str(fake), "--mode", mode,
                            "--model", "claude-sonnet", "--effort", "high"]
@@ -292,3 +389,4 @@ for line in sys.stdin:
                 record = json.loads(completed.stdout)
                 self.assertEqual((record["result"], record["session_id"]), (expected, "test-kiro-session"))
         self.assertEqual((self.cwd / "kiro-fixture.txt").read_text(), "WRITE\nWRITE\n")
+        self.assertEqual((self.root / "kiro-full-fixture.txt").read_text(), "FULL\nFULL\n")

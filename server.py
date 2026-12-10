@@ -38,12 +38,12 @@ async def list_tools() -> list[types.Tool]:
         cli_schema["enum"] = list(catalog.clis)
     permission_help = (
         "新任务仅支持只读，不创建工作树。仅可查看、取消和续聊目录版任务。" if policy else
-        "新任务省略 mode 时用 full（本机原生全权限，可写工作目录外）。"
-        "续聊省略 mode 时沿用原档位。显式提供 read 或 write 可选只读或原生编辑权限。"
+        "常规适配器的新任务省略 mode 时用 full。full 使用 CLI 原生全权限，可能写入工作目录外。"
+        "续聊省略 mode 时沿用原档位。"
     )
     if not policy:
-        permission_help += (f"{'、'.join(ACCOUNT_UNTESTED)} 未用真实账号测试，"
-                            "支持显式 mode=read 或 mode=write，不能创建工作树。")
+        permission_help += (f"{'、'.join(ACCOUNT_UNTESTED)} 尚待真实账号测试，"
+                            "新任务须显式选择 read、write 或 full，暂不支持创建工作树。")
     return [
         types.Tool(
             name="agent",
@@ -66,7 +66,7 @@ async def list_tools() -> list[types.Tool]:
                         "description": (
                             "目录版仅支持 read。" if policy else
                             "read 只读，write 需 Git 仓库，编辑权限由 CLI 决定，可能允许仓库外写入。"
-                            "full 为原生全权限。续聊沿用原档位。"
+                            "full 为 CLI 原生全权限，仍受账户和组织策略约束。续聊沿用原档位。"
                         ),
                     },
                     "model": {"type": "string", "minLength": 1},

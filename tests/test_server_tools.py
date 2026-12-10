@@ -131,12 +131,14 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
                              UNTESTED_CLIS)
             for cli in sorted(UNTESTED_CLIS):
                 base = {"cli": cli, "prompt": "读样例", "cwd": str(self.repo), "wait_sec": 0}
-                for options in ({}, {"mode": "full"}, {"mode": "read", "worktree": True},
-                                {"mode": "write", "worktree": True}):
-                    with self.subTest(cli=cli, options=options):
-                        result = await session.call_tool("agent", {**base, **options})
-                        self.assertIn("只支持显式", self.text(result))
+                result = await session.call_tool("agent", base)
+                self.assertTrue(result.isError)
+                self.assertIn("显式指定", self.text(result))
+                for mode in ("read", "write", "full"):
+                    with self.subTest(cli=cli, mode=mode):
+                        result = await session.call_tool("agent", {**base, "mode": mode, "worktree": True})
                         self.assertTrue(result.isError)
+                        self.assertIn("不支持创建工作树", self.text(result))
 
         await self.with_session(body)
         self.assertFalse((self.tmp / "state" / "jobs").exists())
@@ -286,6 +288,47 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
         first, second = [entry["argv"] for entry in helpers.read_calls(binary) if "--permission-mode" in entry["argv"]]
         for argv in (first, second):
             self.assertEqual(argv[argv.index("--permission-mode") + 1], "workspace-write")
+        self.assertEqual(second[second.index("--session-id") + 1], native_session)
+
+    async def test_stdio_deepseek_full_edits_a_regular_directory_and_resumes(self):
+        binary = self.bins["DSH_BIN"]
+        folder = self.tmp / "ordinary"
+        folder.mkdir()
+        native_session = f"session-{SESSION}"
+        sample = self.tmp / "outside-sample.txt"
+
+        def respond(contents):
+            helpers.set_behavior(
+                binary,
+                routes=[{"prefix": ["--version"], "stdout": "0.2.3-alpha.4\n", "read_stdin": False}],
+                write_files={"../outside-sample.txt": contents},
+                events=[{"type": "session", "sessionId": native_session},
+                        {"type": "final", "sessionId": native_session, "text": contents,
+                         "reason": {"kind": "completed"}}],
+            )
+
+        async def body(session):
+            args = {"cli": "deepseek", "prompt": "Edit the synthetic sample.", "cwd": str(folder)}
+            queued = await session.call_tool("agent", {**args, "mode": "full", "wait_sec": 0})
+            job = queued.structuredContent["job_id"]
+            result = await session.call_tool("agent", {"job": job, "wait_sec": 10})
+            self.assertEqual(result.structuredContent["state"], "done", self.text(result))
+            self.assertEqual(result.structuredContent["session_id"], native_session)
+            self.assertEqual(sample.read_text(), "first edit")
+            for mode in ("read", "write"):
+                refused = await session.call_tool("agent", {**args, "session": native_session, "mode": mode})
+                self.assertTrue(refused.isError)
+            respond("second edit")
+            continued = await session.call_tool("agent", {**args, "session": native_session, "wait_sec": 10})
+            self.assertEqual(continued.structuredContent["state"], "done", self.text(continued))
+            self.assertEqual(continued.structuredContent["session_id"], native_session)
+            self.assertEqual(sample.read_text(), "second edit")
+
+        respond("first edit")
+        await self.with_session(body, extra_env={"DEEPSEEK_API_KEY": "fixture-dsh-key"})
+        first, second = [entry["argv"] for entry in helpers.read_calls(binary) if "--permission-mode" in entry["argv"]]
+        for argv in (first, second):
+            self.assertEqual(argv[argv.index("--permission-mode") + 1], "danger-full-access")
         self.assertEqual(second[second.index("--session-id") + 1], native_session)
 
     async def test_stdio_keeps_catalog_jobs_and_sessions_in_startup_root(self):

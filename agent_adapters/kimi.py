@@ -14,6 +14,7 @@ from .common import executable, parse_result_event, validate
 
 display_name = "Kimi Code"
 CATALOG_ARGS = ("acp",)
+_PROFILES = {"read": "kimi", "write": "kimi-write", "full": "kimi-full"}
 _READ_TOOLS = ["Read"]
 _WRITE_TOOLS = ["Read", "Write", "Edit"]
 _WRITE_RULES = [{"decision": "ask", "pattern": tool} for tool in ("Write", "Edit")]
@@ -29,9 +30,11 @@ def _present(path: Path) -> bool:
 
 def _initialize_config(config: Path, mode: str) -> None:
     # 用原子链接供同时启动的探测和任务读取，保留该 profile 已有登录配置。
-    tools = _WRITE_TOOLS if mode == "write" else _READ_TOOLS
-    names = ", ".join(f'"{tool}"' for tool in tools)
-    content = f'auto_session_title = false\n\n[tools]\nenabled = [{names}]\n'
+    content = "auto_session_title = false\n"
+    if mode != "full":
+        tools = _WRITE_TOOLS if mode == "write" else _READ_TOOLS
+        names = ", ".join(f'"{tool}"' for tool in tools)
+        content += f'\n[tools]\nenabled = [{names}]\n'
     if mode == "write":
         for rule in _WRITE_RULES:
             content += f'\n[[permission.rules]]\ndecision = "ask"\npattern = "{rule["pattern"]}"\n'
@@ -46,7 +49,7 @@ def _initialize_config(config: Path, mode: str) -> None:
 
 def read_environment(cwd: Path, mode: str = "read") -> dict[str, str]:
     # Plan 只约束模型工具；本机钩子和 MCP 在模型回合之前就可能运行。
-    profile = resolve_data_dir() / "profiles" / ("kimi-write" if mode == "write" else "kimi")
+    profile = resolve_data_dir() / "profiles" / _PROFILES[mode]
     try:
         if profile.is_symlink() or profile.parent.is_symlink():
             raise AdapterError("Kimi Code 专用配置目录不能使用符号链接")
@@ -60,12 +63,16 @@ def read_environment(cwd: Path, mode: str = "read") -> dict[str, str]:
             values = tomllib.load(stream)
         tools = values.get("tools")
         expected = _WRITE_TOOLS if mode == "write" else _READ_TOOLS
-        if values.get("hooks") or not isinstance(tools, dict) or tools.get("enabled") != expected:
-            raise AdapterError(f"Kimi Code 专用配置要求 [tools] enabled = {expected} 且不启用钩子")
+        if values.get("hooks"):
+            raise AdapterError("Kimi Code 专用配置不能启用钩子")
+        if mode != "full" and (not isinstance(tools, dict) or tools.get("enabled") != expected):
+            raise AdapterError(f"Kimi Code 专用配置要求 [tools] enabled = {expected}")
+        if mode in ("write", "full") and values.get("environments"):
+            raise AdapterError("Kimi Code 专用配置不能启用远程环境")
         if mode == "write":
             permission = values.get("permission")
-            if not isinstance(permission, dict) or permission.get("rules") != _WRITE_RULES or values.get("environments"):
-                raise AdapterError("Kimi Code write 配置必须逐次审批 Write/Edit，且不启用远程环境")
+            if not isinstance(permission, dict) or permission.get("rules") != _WRITE_RULES:
+                raise AdapterError("Kimi Code write 配置必须逐次审批 Write/Edit")
         if _present(profile / "mcp.json") or _present(profile / "plugins" / "installed.json"):
             raise AdapterError("Kimi Code 专用配置不能加载本机 MCP 或已安装插件")
         # 项目文件可位于实际 Git 根，在该根的子目录发起任务也会被加载。
@@ -90,15 +97,13 @@ def read_environment(cwd: Path, mode: str = "read") -> dict[str, str]:
 
 def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     validate(request)
-    if request.mode not in ("read", "write"):
-        raise AdapterError("Kimi Code 当前只支持 read 和 write")
     binary = executable("kimi", "KIMI_BIN")
     worker = Path(__file__).with_name("kimi_acp.py").resolve()
     argv = [sys.executable, str(worker), binary]
     for flag, value in (("--model", request.model), ("--effort", request.effort), ("--session", request.session)):
         if value is not None:
             argv.extend((flag, value))
-    if request.mode == "write":
+    if request.mode != "read":
         argv.extend(("--mode", request.mode))
     return LaunchSpec(argv, request.prompt.encode("utf-8"), provider_env_keys("kimi"), read_environment(request.cwd, request.mode))
 

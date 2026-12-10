@@ -11,7 +11,11 @@ from cli_env import provider_env_keys
 from .common import error_message, executable, exit_error, nonempty, output_events, read_output, token_usage, validate
 
 display_name = "OpenCode"
-_AGENTS = {"read": "cli-agent-runner-reader", "write": "cli-agent-runner-writer"}
+_AGENTS = {
+    "read": "cli-agent-runner-reader",
+    "write": "cli-agent-runner-writer",
+    "full": "cli-agent-runner-full",
+}
 
 
 def _rule(action: str, resource: str, effect: str) -> dict[str, str]:
@@ -26,22 +30,30 @@ def _environment(config_home: Path, mode: str) -> dict[str, str]:
     config = config_home / "opencode" / "opencode.json"
     config.parent.mkdir(parents=True, exist_ok=True)
     agent = _AGENTS[mode]
-    allowed = ("read", "glob", "grep", "edit") if mode == "write" else ("read", "glob", "grep")
-    denied = ["shell", "external_directory", "subagent", "execute", "webfetch", "websearch"]
-    if mode == "read":
+    allowed = ["read", "glob", "grep"]
+    denied = ["subagent", "execute"]
+    if mode != "read":
+        allowed.append("edit")
+    else:
         denied.append("edit")
+    host_actions = ("shell", "external_directory", "webfetch", "websearch")
+    if mode == "full":
+        allowed.extend(host_actions)
+    else:
+        denied.extend(host_actions)
     permissions = [
         _rule("*", "*", "deny"),
         *(_rule(tool, "*", "allow") for tool in allowed),
-        _rule("external_directory", "*", "deny"),
     ]
     policies = [
         _rule("mcp.use", "*", "deny"),
         _rule("plugin.use", "*", "deny"),
         _rule("skill.use", "*", "deny"),
-        _rule("websearch.use", "*", "deny"),
         *(_rule("tool.use", f"{tool}:*", "deny") for tool in denied),
     ]
+    if mode != "full":
+        permissions.append(_rule("external_directory", "*", "deny"))
+        policies.append(_rule("websearch.use", "*", "deny"))
     settings = {
         "default_agent": agent,
         "agents": {agent: {"mode": "primary", "permissions": permissions}},
@@ -53,8 +65,8 @@ def _environment(config_home: Path, mode: str) -> dict[str, str]:
         "share": "disabled",
         "update": "disable",
     }
-    if mode == "write":
-        # Worktree Remove 也使用 edit 授权，文件编辑档需禁用整组会话和工作树管理工具。
+    if mode != "read":
+        # Worktree Remove 也使用 edit 授权，保留对原生会话和工作树管理工具的限制。
         settings["plugins"] = ["-opencode.tools"]
     config.write_text(json.dumps(settings), encoding="utf-8")
     # 单独的配置根目录不替换本机认证和会话所在的数据目录。
@@ -70,8 +82,6 @@ def _environment(config_home: Path, mode: str) -> dict[str, str]:
 
 def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     validate(request)
-    if request.mode == "full":
-        raise AdapterError("OpenCode 实验适配仅支持 read 和 write")
     if "\0" in request.prompt:
         raise AdapterError("OpenCode 的任务书参数不能包含 NUL")
     if request.model is not None and not request.model.partition("/")[2]:

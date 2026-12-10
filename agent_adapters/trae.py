@@ -5,7 +5,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
-from agent_types import AdapterError, CliResult, LaunchSpec, Request
+from agent_types import CliResult, LaunchSpec, Request
 from cli_env import provider_env_keys
 
 from . import codex
@@ -16,9 +16,6 @@ display_name = "TRAE CLI"
 
 def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     validate(request)
-    if request.mode == "full":
-        raise AdapterError("TRAE CLI 实验适配仅支持 read 和 write")
-    sandbox, preset = ("workspace-write", ":workspace") if request.mode == "write" else ("read-only", ":read-only")
     argv = [executable("traecli", "TRAE_BIN"), "exec"]
     if request.session is not None:
         argv.append("resume")
@@ -29,12 +26,19 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     )
     argv += [
         "--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
-        "-c", 'approval_policy="never"', "-c", f'default_permissions="{preset}"',
-        "-c", f'sandbox_mode="{sandbox}"', "-c", "projects={" + projects + "}",
+        "-c", "projects={" + projects + "}",
         "-c", "mcp_servers={}", "--disable", "hooks", "--disable", "plugins",
     ]
+    if request.mode == "full":
+        argv.append("--dangerously-bypass-approvals-and-sandbox")
+    else:
+        sandbox, preset = ("workspace-write", ":workspace") if request.mode == "write" else ("read-only", ":read-only")
+        argv += ["-c", 'approval_policy="never"', "-c", f'default_permissions="{preset}"',
+                 "-c", f'sandbox_mode="{sandbox}"']
+        if request.session is None:
+            argv += ["--sandbox", sandbox]
     if request.session is None:
-        argv += ["--sandbox", sandbox, "--color", "never"]
+        argv += ["--color", "never"]
     if request.model is not None:
         argv += ["-c", f"model={json.dumps(request.model, ensure_ascii=False)}"]
     if request.effort is not None:

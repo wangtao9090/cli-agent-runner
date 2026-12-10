@@ -1,4 +1,4 @@
-"""通过 Kimi Code 原生 ACP 运行只读或工作目录编辑回合。"""
+"""通过 Kimi Code 原生 ACP 运行单个任务回合。"""
 from __future__ import annotations
 
 import os
@@ -133,19 +133,20 @@ class KimiClient(AcpClient):
         super().handle_notification(method, params)
 
     def _mode_changed(self) -> None:
-        label = "只读 Plan" if self.mode_id == "plan" else "逐次审批"
+        label = {"plan": "只读 Plan", "default": "逐次审批", "auto": "全权限 Auto"}[self.mode_id]
         raise AcpError(f"Kimi Code ACP 离开了{label}模式")
 
 
 def run(binary: str, model: str | None, effort: str | None, session: str | None, prompt: str, *,
         mode: str = "read") -> tuple[dict, int]:
     def turn(client: KimiClient) -> dict:
-        client.mode_id = "default" if mode == "write" else "plan"
-        initialized = client.initialize({
-            # 要求原生进程将文本操作和终端请求交由客户端控制。
+        client.mode_id = {"read": "plan", "write": "default", "full": "auto"}[mode]
+        # Auto 以原生文件系统和进程执行；仅受限档要求 CLI 回调客户端。
+        capabilities = {} if mode == "full" else {
             "fs": {"readTextFile": True, "writeTextFile": True},
             "terminal": True,
-        })
+        }
+        initialized = client.initialize(capabilities)
         client.open_session(Path.cwd(), session, initialized.get("agentCapabilities") or {})
         client.configure("mode", client.mode_id)
         if model is not None:

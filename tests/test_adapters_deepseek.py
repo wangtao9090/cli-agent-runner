@@ -98,8 +98,8 @@ class DeepSeekAdapterTests(unittest.TestCase):
         })
 
     def test_refuses_unsupported_modes_overrides_and_implicit_credentials(self):
-        with self.assertRaisesRegex(AdapterError, "仅支持 read 和 write"):
-            self.launch(mode="full")
+        with self.assertRaisesRegex(AdapterError, "模式"):
+            self.launch(mode="invalid")
         for option in ({"model": "deepseek-flash"}, {"effort": "high"}):
             with self.subTest(option=option), self.assertRaisesRegex(AdapterError, "不能在派发时指定"):
                 self.launch(**option)
@@ -124,6 +124,31 @@ class DeepSeekAdapterTests(unittest.TestCase):
                 self.assertEqual(rows["tool-fs"]["config"], dict(readImage=False, write=enabled, edit=enabled, applyPatch=enabled))
                 self.assertTrue(rows["tool-bash"]["disabled"])
                 self.assertTrue(rows["mcp-resources"]["disabled"])
+
+    def test_full_restores_native_file_shell_and_web_tools_only_in_its_profile(self):
+        read = self.launch()
+        write = self.launch(mode="write")
+        full = self.launch(mode="full")
+        resumed = self.launch(mode="full", session="session-native-01")
+        self.assertEqual(full.env_overrides["DSH_HOME"], str(self.home.with_name("deepseek-full")))
+        self.assertEqual(full.env_overrides["DSH_PERMISSION_MODE"], "danger-full-access")
+        self.assertEqual(full.env_overrides["DSH_TELEMETRY_DISABLED"], "1")
+        self.assertEqual(full.argv[-5:], ["--permission-mode", "danger-full-access", "--approval-policy", "never", "-"])
+        self.assertEqual(resumed.argv, [*full.argv[:-1], "--session-id", "session-native-01", "-"])
+        self.assertEqual(full.env_overrides, resumed.env_overrides)
+
+        def rows(spec):
+            overlay = Path(spec.argv[spec.argv.index("--patch") + 1])
+            return {row["id"]: row for row in json.loads(overlay.read_text())}
+
+        native = rows(full)
+        self.assertEqual(native["tool-fs"]["config"], dict(readImage=True, write=True, edit=True, applyPatch=True))
+        for tool in ("tool-bash", "tool-pwsh", "tool-web", "web-search-deepseek", "web-deepseek-api", "web-fetch-http"):
+            self.assertTrue(rows(read)[tool]["disabled"])
+            self.assertTrue(rows(write)[tool]["disabled"])
+            self.assertNotIn(tool, native)
+        for layer in ("session-log-deepseek", "session-telemetry-otel", "plugin-manager", "mcp-resources"):
+            self.assertTrue(native[layer]["disabled"])
 
     def test_refuses_project_and_profile_overrides(self):
         self.launch()

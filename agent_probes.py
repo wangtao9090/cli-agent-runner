@@ -25,8 +25,8 @@ CODEX_MODEL_SOURCE = 'codex debug models'
 _EXECUTABLES = {'antigravity': ('agy', 'AGY_BIN'), 'trae': ('traecli', 'TRAE_BIN'),
                 'kiro': ('kiro-cli', 'KIRO_BIN'), 'deepseek': ('dsh', 'DSH_BIN')}
 # 新版本才提供这些隔离能力。旧版本及预览版不能靠参数猜测实现。
-_MINIMUM_READ_VERSIONS = {'opencode': (2, 2, 6), 'kiro': (3, 9, 0)}
-_PINNED_READ_VERSIONS = {'deepseek': '0.2.3-alpha.4'}
+_MINIMUM_VERSIONS = {'opencode': (2, 2, 6), 'kiro': (3, 9, 0)}
+_PINNED_VERSIONS = {'deepseek': '0.2.3-alpha.4'}
 COMMON_ENV = ('HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM',
               'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
               'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy')
@@ -418,22 +418,22 @@ def _parse_version(text):
     return match[1] if match else None
 
 
-def require_read_version(cli: str) -> None:
-    if cli in _MINIMUM_READ_VERSIONS or cli in _PINNED_READ_VERSIONS:
-        _check_read_version(cli, cli_version(cli))
+def require_supported_version(cli: str) -> None:
+    if cli in _MINIMUM_VERSIONS or cli in _PINNED_VERSIONS:
+        _check_supported_version(cli, cli_version(cli))
 
 
-def _check_read_version(cli, version):
-    if pinned := _PINNED_READ_VERSIONS.get(cli):
+def _check_supported_version(cli, version):
+    if pinned := _PINNED_VERSIONS.get(cli):
         if version != pinned:
-            raise ProbeError(f'{cli} 只读档要求 {pinned}；当前版本：{version or "未知"}')
+            raise ProbeError(f'{cli} 适配器要求 {pinned}；当前版本：{version or "未知"}')
         return
-    minimum = _MINIMUM_READ_VERSIONS[cli]
+    minimum = _MINIMUM_VERSIONS[cli]
     parsed = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:\+[A-Za-z0-9.-]+)?', version or '')
     actual = tuple(map(int, parsed.groups())) if parsed else ()
     if not actual or actual[0] != minimum[0] or actual < minimum:
         required = '.'.join(map(str, minimum))
-        raise ProbeError(f'{cli} 只读档要求 {required} 或同一主版本的更新稳定版；当前版本：{version or "未知"}')
+        raise ProbeError(f'{cli} 适配器要求 {required} 或同一主版本的更新稳定版；当前版本：{version or "未知"}')
 
 
 def probe_catalog(cli, *, allow_fallback=True, timeout=30, stop=None):
@@ -465,8 +465,8 @@ def probe_catalog(cli, *, allow_fallback=True, timeout=30, stop=None):
                 return parse_agy(cmd.run('models'), cmd.run('--help'))
             if cli == 'claude':
                 return parse_claude(_stream(cmd, cli))
-            if cli in _MINIMUM_READ_VERSIONS or cli in _PINNED_READ_VERSIONS:
-                _check_read_version(cli, _parse_version(cmd.run('--version')))
+            if cli in _MINIMUM_VERSIONS or cli in _PINNED_VERSIONS:
+                _check_supported_version(cli, _parse_version(cmd.run('--version')))
             if cli == 'deepseek':
                 # 随固定 headless 版本提供的默认模型，和 ACP 模型选项或账户权限无关。
                 return snapshot([model('deepseek-flash')], 'candidates', 'dsh default headless profile',

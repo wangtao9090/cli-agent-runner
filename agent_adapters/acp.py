@@ -233,7 +233,7 @@ def worker_main(run: Callable[..., tuple[dict, int]], description: str) -> int:
     parser.add_argument("--model")
     parser.add_argument("--effort")
     parser.add_argument("--session")
-    parser.add_argument("--mode", choices=("read", "write"), default="read")
+    parser.add_argument("--mode", choices=("read", "write", "full"), default="read")
     args = parser.parse_args()
     result, status = run(args.binary, args.model, args.effort, args.session, sys.stdin.read(), mode=args.mode)
     print(json.dumps(result, ensure_ascii=False), flush=True)

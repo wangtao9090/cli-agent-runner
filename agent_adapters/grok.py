@@ -16,7 +16,11 @@ def profile_home() -> Path:
     return resolve_data_dir() / "profiles" / "grok"
 
 
-def read_environment(*, write: bool = False) -> dict[str, str]:
+def read_environment() -> dict[str, str]:
+    return _environment("read")
+
+
+def _environment(mode: str) -> dict[str, str]:
     home = profile_home()
     # Grok 的 native policy 在启动 MCP 服务之前生效，也阻止普通 hook。
     ensure_policy(home, "managed_config.toml", (
@@ -33,8 +37,8 @@ def read_environment(*, write: bool = False) -> dict[str, str]:
         "GROK_MEMORY": "0",
         "GROK_DISABLE_AUTOUPDATER": "1",
         "GROK_SANDBOX_AUTO_ALLOW_BASH": "0",
-        "GROK_WEB_FETCH": "0",
-        "GROK_WRITE_FILE": "1" if write else "0",
+        "GROK_WEB_FETCH": "1" if mode == "full" else "0",
+        "GROK_WRITE_FILE": "0" if mode == "read" else "1",
         "GROK_LSP_TOOLS": "0",
         "GROK_GOAL": "0",
     }
@@ -46,22 +50,25 @@ def read_environment(*, write: bool = False) -> dict[str, str]:
 
 def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     validate(request)
-    if request.mode == "full":
-        raise AdapterError("Grok Build 实验适配仅支持 read 和 write")
     if "\0" in request.prompt:
         raise AdapterError("Grok Build 的任务书参数不能包含 NUL")
-    write = request.mode == "write"
-    sandbox = "workspace" if write else "read-only"
-    # 原生 search_replace 可以修改已有文件，也可以创建新文件。
-    tools = "read_file,grep,list_dir,search_replace" if write else "read_file,grep,list_dir"
-    edit_policy = "--allow" if write else "--deny"
     argv = [
-        executable("grok", "GROK_BIN"), "--no-auto-update", "--sandbox", sandbox,
-        "--tools", tools, "--disallowed-tools", "Agent,search_tool,use_tool",
-        "--deny", "Bash", edit_policy, "Edit", edit_policy, "Write", "--deny", "MCPTool",
-        "--deny", "WebFetch", "--deny", "WebSearch", "--no-subagents", "--verbatim",
-        "--disable-web-search", "--output-format", "json",
+        executable("grok", "GROK_BIN"), "--no-auto-update",
+        "--deny", "MCPTool", "--no-subagents", "--verbatim", "--output-format", "json",
     ]
+    if request.mode == "full":
+        argv += ["--sandbox", "off", "--always-approve"]
+    else:
+        write = request.mode == "write"
+        sandbox = "workspace" if write else "read-only"
+        # 原生 search_replace 可以修改已有文件，也可以创建新文件。
+        tools = "read_file,grep,list_dir,search_replace" if write else "read_file,grep,list_dir"
+        edit_policy = "--allow" if write else "--deny"
+        argv += [
+            "--sandbox", sandbox, "--tools", tools, "--disallowed-tools", "Agent,search_tool,use_tool",
+            "--deny", "Bash", edit_policy, "Edit", edit_policy, "Write",
+            "--deny", "WebFetch", "--deny", "WebSearch", "--disable-web-search",
+        ]
     if request.model is not None:
         argv += ["--model", request.model]
     if request.effort is not None:
@@ -69,7 +76,7 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     if request.session is not None:
         argv += ["--resume", request.session]
     argv.append(f"--single={request.prompt}")
-    return LaunchSpec(argv, None, provider_env_keys("grok"), read_environment(write=write))
+    return LaunchSpec(argv, None, provider_env_keys("grok"), _environment(request.mode))
 
 
 def parse_result(job_dir: Path, exit_code: int) -> CliResult:

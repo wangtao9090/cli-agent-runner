@@ -1,4 +1,4 @@
-"""DeepSeek Harness headless 的普通版只读及编辑适配。"""
+"""DeepSeek Harness headless 的普通版权限适配。"""
 from __future__ import annotations
 
 import json
@@ -15,7 +15,11 @@ from .native_profile import ensure_policy
 display_name = "DeepSeek Harness"
 
 _PROFILE_PATH = "profiles/headless"
-_PROFILES = {"read": ("deepseek", "read-only"), "write": ("deepseek-write", "workspace-write")}
+_PROFILES = {
+    "read": ("deepseek", "read-only"),
+    "write": ("deepseek-write", "workspace-write"),
+    "full": ("deepseek-full", "danger-full-access"),
+}
 _MANIFEST = {
     "name": "dsh-profile-headless",
     "private": True,
@@ -32,6 +36,7 @@ _DISABLED_ROWS = (
     "tool-goal", "goal-round-driver", "tool-todo",
     "tool-web", "web-search-deepseek", "web-deepseek-api", "web-fetch-http",
 )
+_FULL_TOOL_ROWS = {"tool-bash", "tool-pwsh", "tool-web", "web-search-deepseek", "web-deepseek-api", "web-fetch-http"}
 _INTERMEDIATE_EVENTS = {"status", "text", "thinking", "tool_call", "tool_result"}
 
 
@@ -61,7 +66,8 @@ def _managed_environment(cwd: Path, profile_name: str, permission: str) -> tuple
     profile = home / _PROFILE_PATH
     agents_home = home / "agents"
     overlay = home / f"runner-{permission}.json"
-    edit = permission == "workspace-write"
+    edit = permission != "read-only"
+    full = permission == "danger-full-access"
     try:
         # headless 在权限初始化前会加载当前目录和 DSH_HOME 的 dotenv。
         if _present(cwd / ".env") or _present(home / ".env"):
@@ -72,12 +78,12 @@ def _managed_environment(cwd: Path, profile_name: str, permission: str) -> tuple
         _check_profile_root(profile / "cordis.yml")
         if any(_present(path) for path in (home / "cordis.patch.yml", home / "node_modules", profile / "node_modules")):
             raise AdapterError("DeepSeek Harness 专用配置不能加载额外的配置层或本机插件")
-        # 两档的配置和持久会话互相独立，沿用已有 read 档目录。
+        # 各档配置与持久会话独立，沿用已有受限档的目录和策略。
         ensure_policy(home, f"{_PROFILE_PATH}/package.json", _json_bytes(_MANIFEST), display_name)
         ensure_policy(home, f"{_PROFILE_PATH}/cordis.patch.yml", b"[]\n", display_name)
         rows = [
-            *({"id": name, "disabled": True} for name in _DISABLED_ROWS),
-            {"id": "tool-fs", "config": {"readImage": False, "write": edit, "edit": edit, "applyPatch": edit}},
+            *({"id": name, "disabled": True} for name in _DISABLED_ROWS if not full or name not in _FULL_TOOL_ROWS),
+            {"id": "tool-fs", "config": {"readImage": full, "write": edit, "edit": edit, "applyPatch": edit}},
         ]
         ensure_policy(home, overlay.name, _json_bytes(rows), display_name)
     except OSError:
@@ -94,8 +100,6 @@ def _managed_environment(cwd: Path, profile_name: str, permission: str) -> tuple
 
 def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     validate(request)
-    if request.mode not in _PROFILES:
-        raise AdapterError("DeepSeek Harness 目前仅支持 read 和 write")
     if request.model is not None or request.effort is not None:
         raise AdapterError("DeepSeek Harness headless 使用原生配置的模型和推理强度，不能在派发时指定")
     binary = executable("dsh", "DSH_BIN")
