@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import helpers
 from agent_adapters.qwen import CATALOG_ARGS
 
 ROOT = Path(__file__).resolve().parent.parent
+VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 BINARIES = {
     "CODEX_BIN": "codex",
     "COPILOT_BIN": "copilot",
@@ -105,6 +107,7 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
                     handshake = await session.initialize()
                     self.instructions = handshake.instructions
                     self.assertEqual(handshake.serverInfo.name, "cli-agent-runner")
+                    self.assertEqual(handshake.serverInfo.version, VERSION)
                     return await body(session)
 
         return await asyncio.wait_for(run(), timeout=45)

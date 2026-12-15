@@ -8,8 +8,10 @@ import json
 import logging
 import os
 import threading
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from pathlib import Path
 from typing import Any
 
 from mcp import types
@@ -26,7 +28,8 @@ from agent_adapters import ACCOUNT_UNTESTED
 from agent_catalog import Catalog
 from cli_env import DATA_DIR_ENV, DIRECTORY_FLAG, directory_policy, enable_directory_mode
 
-app = Server("cli-agent-runner")
+PROJECT = tomllib.loads(Path(__file__).with_name("pyproject.toml").read_text(encoding="utf-8"))["project"]
+app = Server(PROJECT["name"], version=PROJECT["version"])
 catalog = Catalog()
 logger = logging.getLogger(__name__)
 

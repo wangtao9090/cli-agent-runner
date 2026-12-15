@@ -2,7 +2,7 @@
 
 CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to AI CLIs on the local computer or a registered SSH node, including Codex, Copilot, Antigravity, Doubao, Claude Code, and CodeBuddy. The caller chooses the CLI, model, and reasoning effort, then decides how to verify and use the result.
 
-## 0.11.0 首次配置与 CLI 自动检测
+## 首次配置与 CLI 自动检测
 
 普通版首次加载时由 MCP 客户端引导用户选择执行位置。可以只用本机、配置 SSH 节点或稍后再选。已有节点登记会直接沿用。服务不会自动登记 SSH 别名。
 
@@ -14,17 +14,21 @@ CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to AI CLI
 
 [首次配置与检测字段](SSH-NODES.md#首次配置) · [节点部署与验证](SSH-NODES.md) · [用量管理](USAGE.md)
 
-## 用量管理与 SSH 节点
+## 0.12.0 多节点用量与账号额度
 
 普通版默认在本机运行。可通过 `agent_nodes` 检查指定机器的 CLI、目录和权限，在 `agent` 与 `agent_models` 中用 `node` 选择目标。远程新任务必须显式传入 `mode`。详见 [SSH 节点部署与验证](SSH-NODES.md)。
 
 `agent_usage` 查询任务消耗与账号额度，`agent_manage` 管理暂停、恢复和预算。服务每 60 秒刷新可查询的账号额度。详见[用量口径、后台运行与预算](USAGE.md)。目录版仍仅提供本地只读的 `agent` 和 `agent_models`。
 
-当前源码版可通过以下参数调用 `agent_usage`，查看本机与已启用 SSH 节点的用量。可核实属于同一用户和工作区的 Codex 共享额度只展示一次。Antigravity 分别显示各模型组的 5 小时和每周余量。没有独立账号接口的 CLI 仍可查看任务计数和数据缺失原因。
+用以下参数调用 `agent_usage` 可立即刷新本机和已启用 SSH 节点的用量。确认属于同一用户和工作区的 Codex 共享额度只在 `accounts` 中展示一次，各节点通过 `quota_ref` 引用。任务和预算仍按节点分别统计。
 
 ```json
 {"node":"all","refresh":true}
 ```
+
+Antigravity 按模型组展示 5 小时和每周余量。Copilot 上报的重置时间若已过期，Runner 会标记时间不可靠并保留本次余量。豆包和 CodeBuddy 可查看任务回执中提供的用量，尚不支持查询账号余量。CodeBuddy 的会话累计单独列在 `usage.session_costs` 中。
+
+升级后重新连接 MCP 客户端，可通过初始化响应中的 `serverInfo.version` 核对正在运行的 Runner 版本。
 
 ## Installation
 
@@ -50,7 +54,7 @@ When upgrading from `ai-crew` 0.6.x, rename the existing server registration in 
 
 Reuse your data directory across an upgrade to keep existing job IDs and sessions. You can resume with the original CLI, session ID, and effective working directory.
 
-For Claude Desktop, install [`cli-agent-runner-0.11.0.mcpb`](dist/cli-agent-runner-0.11.0.mcpb). If you have the `ai-crew` extension installed, disable it before installing the new one. The bundle includes the server and its dependency declaration. Install `uv` before opening it so the extension can start the server and resolve its Python dependencies.
+For Claude Desktop, install [`cli-agent-runner-0.12.0.mcpb`](dist/cli-agent-runner-0.12.0.mcpb). If you have the `ai-crew` extension installed, disable it before installing the new one. The bundle includes the server and its dependency declaration. Install `uv` before opening it so the extension can start the server and resolve its Python dependencies.
 
 Run `bash build-mcpb.sh build/mcpb-check` to rebuild into a separate folder and `.venv/bin/python -m unittest discover -s tests -v` to run the offline tests.
 

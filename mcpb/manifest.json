@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "cli-agent-runner",
   "display_name": "CLI Agent Runner",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "将任务交给本机或已登记的 SSH 节点，查询模型、会话和用量，按分钟刷新额度并管理派发预算。",
   "author": {
     "name": "wangtao"
@@ -44,7 +44,7 @@
     },
     {
       "name": "agent_usage",
-      "description": "按任务、会话、模型、节点和时间查询用量、预算及账号额度。"
+      "description": "按任务、会话、模型、节点和时间查询用量、预算及账号额度。查询所有节点时合并已核实的 Codex 共享额度，按模型组显示 Antigravity 余量。"
     },
     {
       "name": "agent_manage",
