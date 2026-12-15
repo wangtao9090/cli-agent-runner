@@ -140,7 +140,12 @@ def parse_result(job_dir: Path, exit_code: int) -> CliResult:
             answer_parts.append(part["text"])
         elif event_type == "step_finish":
             reason = nonempty(part.get("reason"))
-            for name, count in (token_usage(part.get("tokens")) or {}).items():
+            tokens = part.get("tokens")
+            if isinstance(tokens, dict):
+                for k, v in (token_usage(tokens.get("cache")) or {}).items():
+                    if k in ("read", "write"):
+                        counts["cache_" + k] = counts.get("cache_" + k, 0) + v
+            for name, count in (token_usage(tokens) or {}).items():
                 counts[name] = counts.get(name, 0) + count
     if exit_code:
         error = exit_error(job_dir, exit_code, error)

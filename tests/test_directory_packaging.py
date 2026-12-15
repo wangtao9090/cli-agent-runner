@@ -79,11 +79,17 @@ class DirectoryPackageTests(unittest.TestCase):
             )
             with ZipFile(Path(temp) / f"{NAME}-{VERSION}.mcpb") as archive:
                 self.assertEqual(archive.read("uv.lock"), (ROOT / "uv.lock").read_bytes())
-                self.assertEqual(archive.read("README.md"), (ROOT / "README.md").read_bytes())
+                for name in ("README.md", "SSH-NODES.md", "USAGE.md", "agent_service.py", "agent_remote.py",
+                             "agent_nodes.py", "agent_ssh.py", "agent_windows.py", "agent_locks.py",
+                             "agent_usage.py", "usage_probes.py", "usage_store.py"):
+                    self.assertEqual(archive.read(name), (ROOT / name).read_bytes())
                 self.assertNotIn("README.zh-CN.md", archive.namelist())
                 for name in NEW_ADAPTERS:
                     path = f"agent_adapters/{name}.py"
                     self.assertEqual(archive.read(path), (ROOT / path).read_bytes())
-                setup = json.loads(archive.read("manifest.json"))["server"]["mcp_config"]
+                manifest = json.loads(archive.read("manifest.json"))
+                self.assertEqual({t["name"] for t in manifest["tools"]},
+                                 {"agent", "agent_models", "agent_usage", "agent_manage", "agent_nodes"})
+                setup = manifest["server"]["mcp_config"]
                 self.assertIn("--locked", setup["args"])
                 self.assertNotIn("--directory-mode", setup["args"])

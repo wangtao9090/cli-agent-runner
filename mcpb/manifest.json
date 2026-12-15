@@ -2,8 +2,8 @@
   "manifest_version": "0.4",
   "name": "cli-agent-runner",
   "display_name": "CLI Agent Runner",
-  "version": "0.9.0",
-  "description": "Delegate work to local AI CLI agents with background jobs, session resumption, permission modes, and an automatically refreshed model catalog.",
+  "version": "0.10.0",
+  "description": "将任务交给本机或已登记的 SSH 节点，查询模型、会话和用量，按分钟刷新额度并管理派发预算。",
   "author": {
     "name": "wangtao"
   },
@@ -32,11 +32,23 @@
   "tools": [
     {
       "name": "agent",
-      "description": "Dispatch local CLI agents, check or cancel jobs, resume sessions, and use Git worktrees with established adapters. Experimental adapters require explicit read, write, or full mode for new jobs. Established adapters default to full. Write and full permissions depend on the selected CLI."
+      "description": "派发本地或 SSH 任务、查询、取消、分页和续聊。远端和实验性适配器的新任务须指定权限，其他本地新任务默认 full。"
     },
     {
       "name": "agent_models",
-      "description": "List cached models and reasoning effort levels, or refresh the catalog."
+      "description": "查询或刷新指定节点的模型目录和推理强度。"
+    },
+    {
+      "name": "agent_nodes",
+      "description": "查看本地 SSH 别名，登记、检查、启用或停用节点。"
+    },
+    {
+      "name": "agent_usage",
+      "description": "按任务、会话、模型、节点和时间查询用量、预算及账号额度。"
+    },
+    {
+      "name": "agent_manage",
+      "description": "查看或调整派发策略，暂停、恢复或设置预算。"
     }
   ],
   "keywords": [

@@ -5,6 +5,8 @@ import contextlib
 import json
 import os
 import re
+import queue
+import threading
 import selectors
 import signal
 import subprocess
@@ -295,12 +297,16 @@ class _Commands:
             raise UnsupportedCommand('找不到 CLI 可执行文件')
         proc = subprocess.Popen([self.exe, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE if capture_stderr else subprocess.DEVNULL,
-                                cwd=self.cwd, env=self.env, start_new_session=True, bufsize=0)
+                                cwd=self.cwd, env=self.env, start_new_session=os.name != "nt", bufsize=0)
         try:
             yield proc
         finally:
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
+                if os.name == 'nt':
+                    if proc.poll() is None:
+                        proc.kill()
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
             proc.stdin.close()
             proc.stdout.close()
@@ -322,7 +328,19 @@ class _Commands:
     def exchange(self, args, messages, extract):
         # 每一条请求都等到相应 ID 的成功应答再继续。stdio 可能一直保持打开。
         with self.process(args) as proc, selectors.DefaultSelector() as selector:
-            selector.register(proc.stdout, selectors.EVENT_READ)
+            if os.name == 'nt':
+                chunks = queue.Queue()
+                def read_pipe():
+                    try:
+                        while data := proc.stdout.read(65536):
+                            chunks.put(data)
+                    except (OSError, ValueError):
+                        pass
+                    finally:
+                        chunks.put(b'')
+                threading.Thread(target=read_pipe, daemon=True).start()
+            else:
+                selector.register(proc.stdout, selectors.EVENT_READ)
             pending = bytearray()
             for msg in messages:
                 proc.stdin.write(json.dumps(msg).encode() + b'\n')
@@ -331,9 +349,15 @@ class _Commands:
                     self.remaining()
                     pos = pending.find(b'\n')
                     if pos < 0:
-                        if not selector.select(self.remaining()):
-                            continue
-                        chunk = os.read(proc.stdout.fileno(), 65536)
+                        if os.name == 'nt':
+                            try:
+                                chunk = chunks.get(timeout=self.remaining())
+                            except queue.Empty:
+                                continue
+                        else:
+                            if not selector.select(self.remaining()):
+                                continue
+                            chunk = os.read(proc.stdout.fileno(), 65536)
                         if not chunk:
                             raise ProbeError('CLI 控制通道关闭，未收到预期的目录应答')
                         pending.extend(chunk)

@@ -6,6 +6,8 @@ import sys
 ROOT = Path(__file__).resolve().parent
 SERVER_FILES = (
     "LICENSE", "pyproject.toml", "uv.lock", "requirements.txt",
+    "agent_locks.py", "agent_nodes.py", "agent_remote.py", "agent_service.py",
+    "agent_ssh.py", "agent_usage.py", "usage_store.py", "usage_probes.py", "agent_windows.py",
     "server.py", "cli_env.py", "agent_types.py", "agent_runner.py",
     "agent_job_io.py", "agent_catalog.py", "agent_probes.py", "agent_runtime.py",
 )

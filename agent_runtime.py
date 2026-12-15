@@ -42,7 +42,7 @@ def _git_toplevel(cwd: Path) -> Path | None:
     """只有 Git 明确判定为普通目录时，派发方才可省略仓库写锁。"""
     try:
         result = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
-                                capture_output=True, text=True, errors="surrogateescape", timeout=30,
+                                capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", timeout=30,
                                 env={**os.environ, "LC_ALL": "C"})
     except (OSError, subprocess.SubprocessError) as exc:
         raise WorkspaceError(f"无法探测 Git 工作树：{exc}") from exc

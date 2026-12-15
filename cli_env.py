@@ -128,6 +128,10 @@ def native_environment(common: tuple[str, ...], provider: tuple[str, ...] = ()) 
         # 目录版只使用原生登录，不读取宿主令牌或带认证信息的代理环境。
         common = tuple(key for key in common if not key.lower().endswith("_proxy"))
         provider = ()
+    if os.name == "nt":
+        common += ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "USERNAME",
+                   "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PROGRAMDATA", "PROGRAMFILES",
+                   "PROGRAMFILES(X86)", "HOMEDRIVE", "HOMEPATH", "SYSTEMDRIVE", "PUBLIC")
     return {key: os.environ[key] for key in (*common, *provider) if key in os.environ}
 
 
@@ -137,7 +141,8 @@ def normalized_path(path: str | None = None) -> str:
         path = os.environ.get("PATH", "")
     seen: set[str] = set()
     parts: list[str] = []
-    for item in [*path.split(os.pathsep), *EXTRA_PATH_DIRS]:
+    extra = EXTRA_PATH_DIRS if os.name != "nt" else (str(Path.home() / ".local" / "bin"),)
+    for item in [*path.split(os.pathsep), *extra]:
         if item and item not in seen and (_directory is None or os.path.isabs(item)):
             seen.add(item)
             parts.append(item)
@@ -145,6 +150,14 @@ def normalized_path(path: str | None = None) -> str:
 
 
 def find_bin(name: str, env_var: str | None = None) -> str | None:
+    binary = _resolve_bin(name, env_var)
+    if os.name == "nt" and binary and not binary.lower().endswith(".exe"):
+        # CreateProcess 对 .cmd/.bat 可能启动命令解释器，不能无损传输任意任务参数。
+        return None
+    return binary
+
+
+def _resolve_bin(name: str, env_var: str | None = None) -> str | None:
     """找到命令的完整路径，找不到返回 None。
 
     env_var 对应的环境变量非空时只认它：值是存在的可执行文件就返回；

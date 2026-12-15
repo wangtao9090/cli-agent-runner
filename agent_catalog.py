@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
-import fcntl
+import agent_locks
 import json
 import logging
 import os
@@ -126,11 +126,11 @@ class Catalog:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with open(self.root / (name + '.lock'), 'a+b') as handle:
             if stop is None:
-                fcntl.flock(handle, fcntl.LOCK_EX)
+                agent_locks.acquire(handle)
             else:
                 while not stop.is_set():
                     try:
-                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        agent_locks.acquire(handle, blocking=False)
                         break
                     except BlockingIOError:
                         stop.wait(0.05)
@@ -142,15 +142,17 @@ class Catalog:
         with self._lock('catalog', stop):
             entries = self._read()
             entries[cli] = entry
-            with tempfile.NamedTemporaryFile('w', dir=self.root, encoding='utf-8', delete=False) as tmp:
-                path = Path(tmp.name)
-                try:
+            tmp = tempfile.NamedTemporaryFile('w', dir=self.root, encoding='utf-8', delete=False)
+            path = Path(tmp.name)
+            try:
+                with tmp:
                     json.dump(entries, tmp, ensure_ascii=False)
                     tmp.flush()
                     os.fsync(tmp.fileno())
-                    os.replace(path, self.path)
-                finally:
-                    path.unlink(missing_ok=True)
+                # Windows 不允许替换仍被当前进程打开的临时文件。
+                os.replace(path, self.path)
+            finally:
+                path.unlink(missing_ok=True)
 
     def _refresh(self, cli, stop=None, observed_version=None, before=None):
         self._check_cli(cli)

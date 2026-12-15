@@ -9,7 +9,7 @@ from pathlib import Path
 from agent_types import AdapterError, CliResult, LaunchSpec, Request
 from cli_env import normalized_path, provider_env_keys, resolve_data_dir
 
-from .common import error_message, executable, exit_error, nonempty, validate
+from .common import error_message, executable, exit_error, nonempty, token_usage, validate
 from .native_profile import ensure_policy
 
 display_name = "DeepSeek Harness"
@@ -151,4 +151,4 @@ def parse_result(job_dir: Path, exit_code: int) -> CliResult:
     answer = final.get("text")
     if not nonempty(answer):
         return CliResult(error="DeepSeek Harness 没有返回最终答复")
-    return CliResult(answer=answer, session_id=session)
+    return CliResult(answer=answer, session_id=session, usage=token_usage(final.get("usage")))

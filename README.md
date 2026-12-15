@@ -1,6 +1,12 @@
 # CLI Agent Runner
 
-CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to local AI CLIs, including Codex, Copilot, Antigravity, Doubao, Claude Code, and CodeBuddy. The caller chooses the CLI, model, and reasoning effort, then decides how to verify and use the result.
+CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to AI CLIs on the local computer or a registered SSH node, including Codex, Copilot, Antigravity, Doubao, Claude Code, and CodeBuddy. The caller chooses the CLI, model, and reasoning effort, then decides how to verify and use the result.
+
+## 0.10.0 用量管理与 SSH 节点
+
+普通版默认在本机运行。可通过 `agent_nodes` 检查指定机器的 CLI、目录和权限，在 `agent` 与 `agent_models` 中用 `node` 选择目标。远程新任务必须显式传入 `mode`。详见 [SSH 节点部署与验证](SSH-NODES.md)。
+
+`agent_usage` 查询任务消耗与账号额度，`agent_manage` 管理暂停、恢复和预算。服务每 60 秒刷新可查询的账号额度。详见[用量口径、后台运行与预算](USAGE.md)。目录版仍仅提供本地只读的 `agent` 和 `agent_models`。
 
 ## Installation
 
@@ -10,7 +16,7 @@ WorkBuddy Desktop 5.12.3 and Doubao Work 2.38.20 were tested on macOS with the `
 
 ### Ordinary server and Claude Desktop extension
 
-The ordinary server targets macOS and requires Python 3.11 or later. Install and sign in to the CLIs you plan to use. The Antigravity executable is named `agy`. Established adapters default new jobs to `full` when the caller omits `mode`. Experimental adapters require an explicit mode.
+The ordinary server targets macOS and requires Python 3.11 or later. Install and sign in to the CLIs you plan to use. The Antigravity executable is named `agy`. On the local machine, established adapters default new jobs to `full` when the caller omits `mode`. Experimental adapters require an explicit mode.
 
 Run these commands from the source repository root.
 
@@ -26,7 +32,7 @@ When upgrading from `ai-crew` 0.6.x, rename the existing server registration in 
 
 Reuse your data directory across an upgrade to keep existing job IDs and sessions. You can resume with the original CLI, session ID, and effective working directory.
 
-For Claude Desktop, install [`cli-agent-runner-0.9.0.mcpb`](https://github.com/wangtao9090/cli-agent-runner/releases/download/v0.9.0/cli-agent-runner-0.9.0.mcpb). If you have the `ai-crew` extension installed, disable it before installing the new one. The bundle includes the server and its dependency declaration. Install `uv` before opening it so the extension can start the server and resolve its Python dependencies.
+For Claude Desktop, install [`cli-agent-runner-0.10.0.mcpb`](dist/cli-agent-runner-0.10.0.mcpb). If you have the `ai-crew` extension installed, disable it before installing the new one. The bundle includes the server and its dependency declaration. Install `uv` before opening it so the extension can start the server and resolve its Python dependencies.
 
 Run `bash build-mcpb.sh build/mcpb-check` to rebuild into a separate folder and `.venv/bin/python -m unittest discover -s tests -v` to run the offline tests.
 
@@ -113,7 +119,7 @@ MCP clients can read `job_id`, `state`, `session_id`, and `orphaned` from `struc
 
 ## Permissions and Git worktrees
 
-**A new job for an established adapter defaults to `full` if you omit `mode`.** This mode uses the CLI's native full-access option and may let it access the network or write outside the working directory. Define the task scope in the prompt. Commits, pushes, and deployments are up to the caller.
+**A new local job for an established adapter defaults to `full` if you omit `mode`.** A new SSH job requires an explicit mode. Full mode uses the CLI's native full-access option and may let it access the network or write outside the working directory. Define the task scope in the prompt. Commits, pushes, and deployments are up to the caller.
 
 **`write` enables editing under the selected CLI's native permissions.** Depending on the CLI and its local configuration, it may allow writes outside the working directory, command execution, or network access. The runner reports Git changes it detects within the worktree. A Git worktree provides a separate checkout. Use `read` for tasks that only need to inspect files.
 

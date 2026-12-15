@@ -112,12 +112,40 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
     def text(result) -> str:
         return "\n".join(c.text for c in result.content if c.type == "text")
 
+    async def test_usage_pause_resume_budget_and_page(self):
+        async def body(session):
+            async def call(tool, **params):
+                result = await session.call_tool(tool, params)
+                self.assertFalse(result.isError, self.text(result))
+                return result.structuredContent or json.loads(self.text(result))
+
+            job = dict(cli="codex", mode="read", prompt="test", cwd=str(self.repo), wait_sec=10)
+            self.assertEqual((await call("agent_nodes", action="list"))["nodes"], [])
+            await call("agent_manage", action="pause", cli="codex")
+            self.assertTrue((await session.call_tool("agent", job)).isError)
+            await call("agent_manage", action="resume", cli="codex")
+            response = await call("agent", **job)
+            self.assertEqual(response["state"], "done")
+            page = await call("agent", job=response["job_id"], offset=0, limit=1)
+            self.assertEqual(page["page"]["text"], "完")
+            report = await call("agent_usage", node="all", cli="codex")
+            usage = report["nodes"]["local"]["entries"][0]["usage"]
+            self.assertEqual(usage["metrics"]["tokens"], 5)
+            policy = await call("agent_manage", action="set_budget", cli="codex", metric="tokens", limit=5)
+            self.assertEqual(policy["budget"]["status"], "exhausted")
+            denied = await session.call_tool("agent", job)
+            self.assertTrue(denied.isError)
+            self.assertIn("预算", self.text(denied))
+            await call("agent_manage", action="clear_budget", cli="codex")
+            self.assertEqual((await call("agent", **job))["state"], "done")
+        await self.with_session(body)
+
     async def test_stdio_lists_exact_tools_and_providers(self):
         async def body(session):
             return {tool.name: tool for tool in (await session.list_tools()).tools}
 
         actual = await self.with_session(body)
-        self.assertEqual(set(actual), {"agent", "agent_models"})
+        self.assertEqual(set(actual), {"agent", "agent_models", "agent_nodes", "agent_usage", "agent_manage"})
         schema = actual["agent"].inputSchema["properties"]
         self.assertEqual(set(schema["cli"]["enum"]), CLI_NAMES)
         self.assertIn("full", actual["agent"].description)
@@ -453,7 +481,7 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
 
         async def verify(session):
             names = await asyncio.wait_for(session.list_tools(), timeout=1.5)
-            self.assertEqual(len(names.tools), 2)
+            self.assertEqual(len(names.tools), 5)
             response = self.text(await session.call_tool("agent_models", {"cli": "codex"}))
             self.assertEqual(json.loads(response)[0]["models"][0]["id"], "fixture-model")
             for _ in range(50):
