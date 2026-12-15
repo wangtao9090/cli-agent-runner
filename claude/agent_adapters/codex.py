@@ -66,6 +66,12 @@ def build_launch(request: Request, job_dir: Path) -> LaunchSpec:
     if request.effort is not None:
         argv += ["-c", f'model_reasoning_effort="{request.effort}"']
     argv += ["-c", 'approval_policy="never"']
+    if os.name == "nt" and not policy:
+        implementation = os.environ.get("CLI_AGENT_RUNNER_WINDOWS_SANDBOX", "elevated")
+        if implementation not in ("elevated", "unelevated", "mxc"):
+            raise ValueError("不支持的 Windows 沙箱选项")
+        argv.extend(["-c", "windows.sandbox=" + implementation, "--disable", "hooks",
+                     "--disable", "plugins", "--disable", "remote_plugin"])
     sandbox = _SANDBOX[request.mode]
     if request.session is None:
         argv += ["-s", sandbox]

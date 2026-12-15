@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import asdict, replace
-import fcntl
+import agent_locks
 import hashlib
 import json
 import os
@@ -62,7 +62,7 @@ def _guard(path):
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     guard = os.fdopen(fd, "r+b")
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        agent_locks.acquire(guard)
     except BaseException:
         guard.close()
         raise
@@ -138,7 +138,9 @@ def _prompt(req):
              _MODE[req.mode]]
     if req.cli == "claude" and directory_policy() is None:
         lines.append("工作目录有 CLAUDE.md 时先读，并遵循项目约定。")
-    if req.cli == "codex" and req.mode == "write":
+    if req.cli == "codex" and os.name == "nt" and os.environ.get("CLI_AGENT_RUNNER_WINDOWS_SHELL") == "cmd":
+        lines.append(r"Windows SSH 环境。执行命令时请在 exec_command 明确指定 shell=C:\Windows\System32\cmd.exe、login=false，使用 cmd 语法。")
+    if req.cli == "codex" and req.mode == "write" and os.name != "nt":
         lines.append("沙箱限制网络与 /tmp，临时文件放入 $TMPDIR。")
     lines.append("做不到的事写进 NOTES。最后四行分别写 STATUS: done | partial | blocked、FILES:、TESTS:、NOTES:。")
     return "\n".join(lines) + "\n\n【任务书】\n" + req.prompt
@@ -155,19 +157,24 @@ def _git(top, *args, check=True):
 def _lease_alive(directory):
     """独占锁由父进程交给监督者；崩溃时内核释放，不依赖 PID 或命令行。"""
     try:
-        with (directory / "supervisor.lock").open("rb") as f:
+        with (directory / "supervisor.lock").open("r+b" if os.name == "nt" else "rb") as f:
             try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                agent_locks.acquire(f, blocking=False)
             except BlockingIOError:
                 return True
     except FileNotFoundError:
         pass
+    if os.name == "nt":
+        import agent_windows
+        return agent_windows.alive(directory)
     return False
 
 
 def _probe(directory):
     if _lease_alive(directory):
         return "running", False
+    if os.name == "nt":
+        return "lost", False
     table = core._process_table()
     if table is None:
         return "running", True  # 身份未核验前不接管仓库锁
@@ -187,7 +194,7 @@ def _acquire(top, job_id):
     path = _lock_file(top)
     with _guard(path.with_suffix(".guard")):
         if path.exists():
-            owner = path.read_text()
+            owner = path.read_text(encoding="utf-8")
             other = job_dir(owner)
             if not (other / "result.json").exists() and _probe(other)[0] == "running":
                 raise ValueError(f"该工作树已有写入任务在运行：{owner}")
@@ -199,7 +206,7 @@ def _release(top, job_id):
         return
     path = _lock_file(top)
     with _guard(path.with_suffix(".guard")):
-        if path.exists() and path.read_text() == job_id:
+        if path.exists() and path.read_text(encoding="utf-8") == job_id:
             path.unlink()
 
 
@@ -225,10 +232,14 @@ def _allocate():
     raise ValueError("无法分配唯一任务号")
 
 
-def start(request: Request, *, worktree: bool = False, notices: tuple[str, ...] = ()) -> str:
+def start(request: Request, *, worktree: bool = False, notices: tuple[str, ...] = (),
+          on_reserved=None) -> str:
     policy = directory_policy()
     req = resolve_request(request.cli, request.prompt, str(request.cwd), request.mode,
                           request.model, request.effort, request.session, worktree=worktree)
+    if policy is None:
+        import agent_usage
+        notices = (*notices, *agent_usage.check_policy(data_dir(), req.cli, req.mode))
     require_supported_version(req.cli)
     binding = _binding(req.cli, req.session) if req.session is not None else {}
     top = None if policy else core._git_toplevel(req.cwd)
@@ -298,6 +309,13 @@ def start(request: Request, *, worktree: bool = False, notices: tuple[str, ...] 
         for name in ("AGY_BIN", "ANTIGRAVITY_BIN"):
             if req.cli == "antigravity" and name in os.environ:
                 env[name] = os.environ[name]
+        if on_reserved:
+            on_reserved(job_id)
+        if os.name == "nt":
+            import agent_windows
+            agent_windows.launch(directory, payload, env)
+            rollback = False
+            return job_id
         proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *worker_flags, "--run-job", str(directory)],
                                 start_new_session=True, env=env, pass_fds=(lease.fileno(),),
                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -316,8 +334,10 @@ def start(request: Request, *, worktree: bool = False, notices: tuple[str, ...] 
                 _git(source_top, "worktree", "remove", "--force", tree)
             if branch_created:
                 _git(source_top, "branch", "-D", branch)
+            lease.close()
             shutil.rmtree(directory)
-        lease.close()
+        else:
+            lease.close()
 
 
 def _directory_record(record):
@@ -386,7 +406,9 @@ def run_job(directory):
     policy = directory_policy()
     if policy and directory != job_dir(directory.name):
         raise ValueError("非法的目录版任务路径")
-    job = json.loads((directory / "job.json").read_text())
+    job = core._read_json(directory / "job.json")
+    if not isinstance(job, dict):
+        raise ValueError("任务记录不可用")
     if policy and not _directory_record(job):
         raise ValueError("目录版只运行自己的只读任务")
     result = {"state": "failed", "exit_code": None, "error": None}
@@ -407,10 +429,15 @@ def run_job(directory):
         return None
 
     try:
-        record = identity(os.getpid(), core._process_table())
-        if not record:
-            raise RuntimeError("无法核验监督进程身份")
-        _json(directory / "supervisor.json", record)
+        run = execute
+        if os.name == "nt":
+            import agent_windows
+            run = agent_windows.execute
+        else:
+            record = identity(os.getpid(), core._process_table())
+            if not record:
+                raise RuntimeError("无法核验监督进程身份")
+            _json(directory / "supervisor.json", record)
         payload = json.load(sys.stdin)
         if policy is None:
             spec = LaunchSpec(payload["argv"], base64.b64decode(payload["stdin"]) if payload["stdin"] is not None else None,
@@ -418,7 +445,7 @@ def run_job(directory):
         req = Request(job["cli"], payload["prompt"], Path(job["cwd"]), job["mode"],
                       job["model"], job["effort"], job["session"])
         adapter = get_adapter(req.cli)
-        protected = core._caller_groups()
+        protected = set() if os.name == "nt" else core._caller_groups()
         if job["lock"]:
             _json(directory / "before.json", _snap(job["top"], redactor))
         for number in (1, 2):
@@ -433,13 +460,28 @@ def run_job(directory):
                 policy.check_job(req.cli, req.mode)
             if policy or number == 2:
                 spec = adapter.build_launch(req, attempt)
-            code, state = execute(directory, attempt, spec, req, stop_state, protected)
-            result.update(exit_code=code, attempts=number)
-            if state:
-                result["state"] = state
-                break
-            parsed = adapter.parse_result(attempt, code)
-            result.update(asdict(parsed))
+            parsed = None
+            result.update(attempts=number, usage=None)
+            try:
+                code, state = run(directory, attempt, spec, req, stop_state, protected)
+                result.update(exit_code=code)
+                if state:
+                    result["state"] = state
+                    break
+                parsed = adapter.parse_result(attempt, code)
+                result.update(asdict(parsed))
+            finally:
+                if policy is None:
+                    # 取消、超时和重试也可能产生消耗。账本异常不能覆盖 CLI 的真实结果。
+                    try:
+                        import agent_usage
+                        attempt_job = dict(job)
+                        if parsed and parsed.session_id:
+                            attempt_job["session"] = parsed.session_id
+                        agent_usage.record_attempt(directory.parent.parent, attempt_job, number, attempt,
+                                                   parsed.usage if parsed else None)
+                    except Exception as exc:
+                        result["usage_error"] = "用量记录失败（" + type(exc).__name__ + "）"
             requires_session = req.session is not None or req.cli in ACCOUNT_UNTESTED
             if (requires_session and not code and not parsed.error and parsed.answer
                     and (not parsed.session_id or (req.session is not None and parsed.session_id != req.session))):
@@ -523,7 +565,12 @@ def cancel_job(job_id):
         time.sleep(.08)
     if not (directory / "result.json").exists() and _lease_alive(directory):
         # 正常取消走监督者的有序收尾。只有卡死超过宽限期才核对身份并回收监督者。
-        if _signal_supervisor(directory, signal.SIGKILL):
+        if os.name == "nt":
+            import agent_windows
+            signalled = agent_windows.terminate(directory)
+        else:
+            signalled = _signal_supervisor(directory, signal.SIGKILL)
+        if signalled:
             end = time.monotonic() + 2
             while _lease_alive(directory) and time.monotonic() < end:
                 time.sleep(.05)
@@ -531,12 +578,13 @@ def cancel_job(job_id):
         # 同一孤儿任务的多个取消方只允许一个进程进行清理和末次快照。
         with _guard(directory / "recover.lock"):
             if not (directory / "result.json").exists():
-                table = core._process_table()
-                if table is None:
-                    raise ValueError("暂时无法验证孤儿进程身份，请再次取消任务")
-                tracker = orphan_tracker(directory, table)
-                root = core._read_json(directory / "cli.json")
-                core._terminate(tracker, core._caller_groups(), lambda: matches(root, core._process_table()))
+                if os.name != "nt":
+                    table = core._process_table()
+                    if table is None:
+                        raise ValueError("暂时无法验证孤儿进程身份，请再次取消任务")
+                    tracker = orphan_tracker(directory, table)
+                    root = core._read_json(directory / "cli.json")
+                    core._terminate(tracker, core._caller_groups(), lambda: matches(root, core._process_table()))
                 for tmp in directory.glob("attempt-*/tmp"):
                     shutil.rmtree(tmp, ignore_errors=True)
                 _finish(directory, status["job"], {"state": "cancelled", "exit_code": None,
@@ -549,7 +597,7 @@ def format_status(status):
     result = status["result"] or {}
     labels = {"running": "⏳ {} 运行中", "done": "✅ {} 完成", "failed": "❌ {} 失败",
               "timeout": "❌ {} 超时", "cancelled": "❌ {} 已取消", "lost": "❌ {} 中断"}
-    directory = job_dir(job["id"])
+    directory = status.get("directory") or job_dir(job["id"])
     lines = [f"{labels[state].format(job['display_name'])} · {job['mode']} · 模型 {job['model'] or 'CLI 默认'}"
              f" · 请求的推理强度 {job['effort'] or 'CLI 默认'} · 用时 {status['elapsed']:.0f}s",
              f"任务号：{job['id']}"]
@@ -577,6 +625,8 @@ def format_status(status):
             lines.append(f"改动文件（{len(changed)}）：{'、'.join(changed) if changed else '无'}")
         if job["mode"] == "full":
             lines.append("仓库外改动无法统计。full 可提交，仓库内请核对 git log。")
+    if result.get("usage_error"):
+        lines.append(result["usage_error"])
     if result.get("usage"):
         lines.append("用量：" + json.dumps(result["usage"], ensure_ascii=False))
     if result.get("error"):
@@ -586,7 +636,8 @@ def format_status(status):
         shown = answer if len(rows) <= 80 else "\n".join(rows[:40]) + f"\n……（共 {len(rows)} 行，全文见 {directory}/last_message.txt）"
         lines += ["", shown]
     if session:
-        lines.append(f'续聊：agent(cli={json.dumps(job["cli"])}, session={json.dumps(session)}, '
+        node_arg = f'node="{status["node"]}", ' if "node" in status else ""
+        lines.append(f'续聊：agent({node_arg}cli={json.dumps(job["cli"])}, session={json.dumps(session)}, '
                      f'cwd={json.dumps(job["cwd"], ensure_ascii=False)}, mode={json.dumps(job["mode"])}, prompt="…")')
     lines.append(f"日志目录：{directory}")
     return "\n".join(lines)

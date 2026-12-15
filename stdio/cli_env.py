@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -128,34 +127,44 @@ def native_environment(common: tuple[str, ...], provider: tuple[str, ...] = ()) 
         # 目录版只使用原生登录，不读取宿主令牌或带认证信息的代理环境。
         common = tuple(key for key in common if not key.lower().endswith("_proxy"))
         provider = ()
+    if os.name == "nt":
+        common += ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "USERNAME",
+                   "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PROGRAMDATA", "PROGRAMFILES",
+                   "PROGRAMFILES(X86)", "HOMEDRIVE", "HOMEPATH", "SYSTEMDRIVE", "PUBLIC")
     return {key: os.environ[key] for key in (*common, *provider) if key in os.environ}
 
 
 def normalized_path(path: str | None = None) -> str:
-    """返回补全后的 PATH：保持原有顺序，把缺的常见目录追加到末尾，去重、去空项。"""
+    """返回补全后的 PATH：沿用绝对目录的顺序，追加常见安装位置。探测和派发不搜索相对目录。"""
     if path is None:
         path = os.environ.get("PATH", "")
     seen: set[str] = set()
     parts: list[str] = []
-    for item in [*path.split(os.pathsep), *EXTRA_PATH_DIRS]:
-        if item and item not in seen and (_directory is None or os.path.isabs(item)):
+    extra = EXTRA_PATH_DIRS if os.name != "nt" else (str(Path.home() / ".local" / "bin"),)
+    for item in [*path.split(os.pathsep), *extra]:
+        if item and item not in seen and _local_absolute(item):
             seen.add(item)
             parts.append(item)
     return os.pathsep.join(parts)
 
 
-def find_bin(name: str, env_var: str | None = None) -> str | None:
-    """找到命令的完整路径，找不到返回 None。
+def _local_absolute(path: str) -> bool:
+    if os.name == "nt":
+        return bool(os.path.splitdrive(path)[0]) and not path.replace("/", "\\").startswith("\\\\") and os.path.isabs(path)
+    return os.path.isabs(path)
 
-    env_var 对应的环境变量非空时只认它：值是存在的可执行文件就返回；
-    值不含路径分隔符就当命令名去找；其余情况返回 None。
-    """
-    override = os.environ.get(env_var, "").strip() if env_var else ""
-    if override and _directory is None:
-        expanded = os.path.expanduser(override)
-        if os.sep in expanded:
-            if os.path.isfile(expanded) and os.access(expanded, os.X_OK):
-                return expanded
+
+def find_bin(name: str, env_var: str | None = None) -> str | None:
+    """Windows 也逐个检查绝对路径，避免隐式搜索当前目录和运行批处理包装器。"""
+    override = os.environ.get(env_var, "").strip() if env_var and _directory is None else ""
+    binary = os.path.expanduser(override) if override else name
+    if os.name == "nt":
+        if not os.path.splitext(binary)[1]:
+            binary += ".exe"
+        if not binary.lower().endswith(".exe"):
             return None
-        return shutil.which(expanded, path=normalized_path())
-    return shutil.which(name, path=normalized_path())
+    if os.path.dirname(binary):
+        paths = [binary] if _local_absolute(binary) else []
+    else:
+        paths = [os.path.join(folder, binary) for folder in normalized_path().split(os.pathsep) if folder]
+    return next((p for p in paths if os.path.isfile(p) and os.access(p, os.X_OK)), None)

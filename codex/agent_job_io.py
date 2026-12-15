@@ -33,7 +33,8 @@ _PROXY = re.compile(r"(://)[^/\s@]+:[^/\s@]+@")
 # 仅在明确的用量对象内保留原生 CLI 用到的非负整数计数。
 _USAGE_CONTAINERS = {"usage", "modelusage", "usagemetadata"}
 _TOKEN_COUNTS = {
-    "inputtokens", "outputtokens", "totaltokens", "cachedtokens", "cachedinputtokens",
+    "cachereadtokens", "cachewritetokens",
+    "cachewriteinputtokens", "reasoningoutputtokens", "inputtokens", "outputtokens", "totaltokens", "cachedtokens", "cachedinputtokens",
     "cachecreationinputtokens", "cachereadinputtokens", "prompttokens", "completiontokens",
     "reasoningtokens", "thinkingtokens", "prompttokencount", "candidatestokencount",
     "cachedcontenttokencount", "thoughttokencount", "thoughtstokencount", "totaltokencount",
@@ -62,18 +63,30 @@ class Redactor:
         text = _TOKEN_BUNDLE.sub(r"\1…", text)
         return _INLINE.sub(r"\1[已隐藏]", _TOKEN.sub("[已隐藏]", _PROXY.sub(r"\1[已隐藏]@", text)))
 
-    def clean(self, value, *, in_usage=False):
+    def clean(self, value, *, in_usage=False, step_part=False):
         if isinstance(value, dict):
             safe = {}
             for key, item in value.items():
                 field = key.replace("_", "").replace("-", "").lower()
                 if _PRIVATE_FIELD.fullmatch(field):
                     continue
+                if step_part and key == "tokens" and isinstance(item, dict):
+                    # OpenCode 的 step_finish.part.tokens 是计数容器，只接受指定字段的数值。
+                    counts = {k: v for k, v in item.items() if k in ("input", "output", "reasoning", "total")
+                              and type(v) is int and v >= 0}
+                    if isinstance(item.get("cache"), dict):
+                        counts["cache"] = {k: v for k, v in item["cache"].items()
+                                           if k in ("read", "write") and type(v) is int and v >= 0}
+                    safe[key] = counts
+                    continue
                 if _CREDENTIAL.search(key):
                     if in_usage and field in _TOKEN_COUNTS and type(item) is int and item >= 0:
                         safe[key] = item
                     continue
-                safe[self.text(key)] = self.clean(item, in_usage=in_usage or field in _USAGE_CONTAINERS)
+                safe[self.text(key)] = self.clean(
+                    item, in_usage=in_usage or field in _USAGE_CONTAINERS or (
+                        key == "data" and value.get("type") == "assistant.usage"),
+                    step_part=key == "part" and value.get("type") == "step_finish")
             return safe
         if isinstance(value, list):
             return [self.clean(item, in_usage=in_usage) for item in value]
