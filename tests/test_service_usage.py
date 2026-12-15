@@ -1,5 +1,6 @@
 """分钟刷新和跨节点合并按真实数据目录协调，网络请求使用替身。"""
 from pathlib import Path
+import json
 import tempfile
 import threading
 import unittest
@@ -27,6 +28,25 @@ class ServiceUsageTests(unittest.TestCase):
                 wait.assert_called_once_with(delay)
                 self.assertEqual(refresh.call_count, count)
 
+    def test_old_client_claims_quota_tick_new_client_only_fills_missing_inventory(self):
+        stamp = self.root / "usage-tick.json"
+        stamp.write_text(json.dumps({"time": 11000, "tick": 1000}))
+        with (patch.object(service, "time") as clock,
+              patch.object(service.agent_probes, "inventory", return_value={}) as scan,
+              patch.object(service.agent_nodes, "enabled", return_value=["desk"]),
+              patch.object(service.agent_ssh, "call") as ssh, patch.object(agent_usage, "refresh_due") as usage):
+            for instant, delay in ((1000, 5), (1005, 55), (1007, 53)):
+                stop = threading.Event()
+                clock.monotonic.return_value = instant
+                clock.time.return_value = instant + 10000
+                with patch.object(stop, "wait", side_effect=lambda _: stop.set()) as wait:
+                    service.watch(self.root, stop)
+                wait.assert_called_once_with(delay)
+            scan.assert_called_once()
+            usage.assert_not_called()
+            ssh.assert_called_once_with(self.root, "desk", "hello", {}, 45)
+            self.assertEqual(json.loads(stamp.read_text())["tick"], 1000)
+
     def test_shutdown_does_not_wait_for_unavailable_ssh_host(self):
         stop = threading.Event()
         connected = threading.Event()
@@ -36,6 +56,7 @@ class ServiceUsageTests(unittest.TestCase):
             unblock.wait(5)
         with (patch.object(service.agent_nodes, "enabled", return_value=["slow"]),
               patch.object(service.agent_ssh, "call", side_effect=stalled),
+              patch.object(service.agent_probes, "inventory", return_value={}),
               patch.object(agent_usage, "refresh_due")):
             thread = threading.Thread(target=service.refresh, args=(self.root, stop))
             thread.start()
@@ -68,3 +89,48 @@ class ServiceUsageTests(unittest.TestCase):
             self.assertNotIn("quota", entry)
             self.assertEqual(entry["quota_ref"], "codex/team")
             self.assertEqual(entry["usage"]["jobs"], count)
+
+    def test_tick_updates_inventory_after_install_and_removal(self):
+        changed = {"codex": {"installed": True, "runnable": True, "auth": "logged_in", "path": "SECRET"}}
+        with (patch.object(service.agent_probes, "inventory", side_effect=[{}, changed, {}]) as scan,
+              patch.object(agent_usage, "refresh_due") as usage, patch.object(service.agent_ssh, "call") as ssh):
+            for expected in ([], ["codex"], []):
+                service.refresh(self.root, threading.Event())
+                local, = service.inventory(self.root)["nodes"]
+                self.assertEqual(local["clis"], expected)
+                self.assertNotIn("SECRET", (self.root / "inventory.json").read_text())
+                self.assertFalse(local["stale"])
+            ssh.assert_not_called()
+            self.assertEqual(scan.call_count, 3)
+            self.assertEqual(usage.call_count, 3)
+
+    def test_inventory_does_not_contact_disabled_or_unregistered_hosts(self):
+        nodes = service.agent_nodes
+        for name in ("off", "old", "down"):
+            nodes.manage(self.root, action="register", node=name)
+        nodes.manage(self.root, action="disable", node="off")
+        with (patch.object(service.agent_ssh, "call") as ssh,
+              patch.object(service.agent_probes, "inventory", return_value={})):
+            nodes.remember(self.root, nodes.get(self.root, "old"), node_id="old-1", hello={"clis": ["codex"]})
+            nodes.remember(self.root, nodes.get(self.root, "down"), error="离线")
+            entries = service.inventory(self.root, node="all")["nodes"]
+            self.assertEqual([i["node"] for i in entries], ["local", "down", "old"])
+            self.assertEqual(entries[1]["status"], "unreachable")
+            self.assertTrue(entries[2]["stale"])
+            self.assertIsNone(entries[2]["inventory"]["codex"]["runnable"])
+            for name in ("off", "unregistered"):
+                with self.assertRaises(ValueError):
+                    service.inventory(self.root, node=name, refresh=True)
+            ssh.assert_not_called()
+
+    def test_stale_local_inventory_is_renewed_and_directory_mode_refuses(self):
+        path = self.root / "inventory.json"
+        path.write_text(json.dumps({"checked_at": 1, "inventory": {"codex": {"installed": True}}}))
+        with patch.object(service.agent_probes, "inventory", return_value={}) as scan:
+            self.assertEqual(service.inventory(self.root)["nodes"][0]["clis"], [])
+            with patch.object(service, "directory_policy", return_value=True):
+                with self.assertRaises(ValueError):
+                    service.inventory(self.root, node="all", refresh=True)
+                with self.assertRaises(ValueError):
+                    service.refresh(self.root, threading.Event())
+            scan.assert_called_once()

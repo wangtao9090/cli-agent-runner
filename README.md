@@ -2,7 +2,19 @@
 
 CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to AI CLIs on the local computer or a registered SSH node, including Codex, Copilot, Antigravity, Doubao, Claude Code, and CodeBuddy. The caller chooses the CLI, model, and reasoning effort, then decides how to verify and use the result.
 
-## 0.10.0 用量管理与 SSH 节点
+## 0.11.0 首次配置与 CLI 自动检测
+
+普通版首次加载时由 MCP 客户端引导用户选择执行位置。可以只用本机、配置 SSH 节点或稍后再选。已有节点登记会直接沿用。服务不会自动登记 SSH 别名。
+
+使用 `agent_nodes` 查看本机和已启用节点上实际检测到的 CLI。默认只查本机。运行中的普通版或独立采集服务每 60 秒更新清单。支持的 13 个适配器是通用能力，每台机器的安装、版本、登录和允许范围由它自己的环境决定。
+
+```json
+{"action":"inventory","node":"all"}
+```
+
+[首次配置与检测字段](SSH-NODES.md#首次配置) · [节点部署与验证](SSH-NODES.md) · [用量管理](USAGE.md)
+
+## 用量管理与 SSH 节点
 
 普通版默认在本机运行。可通过 `agent_nodes` 检查指定机器的 CLI、目录和权限，在 `agent` 与 `agent_models` 中用 `node` 选择目标。远程新任务必须显式传入 `mode`。详见 [SSH 节点部署与验证](SSH-NODES.md)。
 
@@ -32,7 +44,7 @@ When upgrading from `ai-crew` 0.6.x, rename the existing server registration in 
 
 Reuse your data directory across an upgrade to keep existing job IDs and sessions. You can resume with the original CLI, session ID, and effective working directory.
 
-For Claude Desktop, install [`cli-agent-runner-0.10.0.mcpb`](dist/cli-agent-runner-0.10.0.mcpb). If you have the `ai-crew` extension installed, disable it before installing the new one. The bundle includes the server and its dependency declaration. Install `uv` before opening it so the extension can start the server and resolve its Python dependencies.
+For Claude Desktop, install [`cli-agent-runner-0.11.0.mcpb`](dist/cli-agent-runner-0.11.0.mcpb). If you have the `ai-crew` extension installed, disable it before installing the new one. The bundle includes the server and its dependency declaration. Install `uv` before opening it so the extension can start the server and resolve its Python dependencies.
 
 Run `bash build-mcpb.sh build/mcpb-check` to rebuild into a separate folder and `.venv/bin/python -m unittest discover -s tests -v` to run the offline tests.
 

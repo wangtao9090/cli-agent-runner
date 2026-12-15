@@ -38,7 +38,7 @@ cp mcpb/manifest.json "$package_dir/manifest.json"
 cp README.md SSH-NODES.md USAGE.md "$package_dir/"
 
 archive="$build_stage/$archive_name"
-(cd "$package_dir" && zip -qr "$archive" .)
+(cd "$package_dir" && zip -Xqr "$archive" .)
 # 即使两个进程同时生成同一个目标，也保留先写出的产物。
 mv -n "$archive" "$output"
 if [[ -e "$archive" ]]; then

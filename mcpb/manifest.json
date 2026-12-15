@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "cli-agent-runner",
   "display_name": "CLI Agent Runner",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "将任务交给本机或已登记的 SSH 节点，查询模型、会话和用量，按分钟刷新额度并管理派发预算。",
   "author": {
     "name": "wangtao"
@@ -40,7 +40,7 @@
     },
     {
       "name": "agent_nodes",
-      "description": "查看本地 SSH 别名，登记、检查、启用或停用节点。"
+      "description": "首次选择执行位置，自动检测各节点的 CLI、版本与登录状态，管理用户确认的 SSH 节点。"
     },
     {
       "name": "agent_usage",

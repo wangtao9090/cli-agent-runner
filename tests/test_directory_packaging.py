@@ -1,12 +1,16 @@
 """确认目录版插件、通用 stdio 包和 MCPB 使用同一份依赖锁。"""
 from pathlib import Path
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
 from zipfile import ZipFile
+
+from stage_mcp_server import ADAPTERS, SERVER_FILES
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,6 +20,44 @@ NEW_ADAPTERS = ("acp", "deepseek", "grok", "kimi", "kimi_acp", "kiro", "kiro_acp
 
 
 class DirectoryPackageTests(unittest.TestCase):
+    def test_user_configuration_never_enters_packages(self):
+        # 在隔离的源码副本中模拟用户把数据根设到了仓库内。禁止读取真实 SSH 配置。
+        with tempfile.TemporaryDirectory(prefix="runner privacy ") as temp:
+            repo = Path(temp) / "repo"
+            repo.mkdir()
+            for name in (*SERVER_FILES, "stage_mcp_server.py", "build-mcpb.sh", "build-directory-plugins.py",
+                         "README.md", "SSH-NODES.md", "USAGE.md", ".gitignore"):
+                shutil.copyfile(ROOT / name, repo / name)
+            for folder in ("agent_adapters", "packaging", "mcpb"):
+                shutil.copytree(ROOT / folder, repo / folder, ignore=shutil.ignore_patterns("__pycache__"))
+            marker = "private-environment-7e4d9036"
+            private = ["nodes.json", "node-id", "node-setup.json", "inventory.json", "node-inventory.json",
+                       "remote-policy.json", "settings.json",
+                       "usage.sqlite3", "usage.sqlite3-wal", ".inventory.json.random.tmp", ".node-id.random.tmp",
+                       "sessions.json", "catalog.json", "jobs/job.json",
+                       "dispatch/receipt.json", "outbound/request.json", "profiles/cli/settings.json"]
+            for name in private:
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text(marker)
+            env = {**os.environ, "CLI_AGENT_RUNNER_DATA_DIR": str(repo), "CODEX_BIN": marker}
+            def run(*args):
+                return subprocess.run(args, cwd=repo, env=env, capture_output=True, text=True, check=True)
+            run("git", "init", "-q")
+            self.assertEqual(set(run("git", "check-ignore", "--", *private).stdout.splitlines()), set(private))
+            run("bash", "build-mcpb.sh")
+            run(sys.executable, "build-directory-plugins.py", "build/plugins")
+            with ZipFile(repo / "dist" / f"{NAME}-{VERSION}.mcpb") as archive:
+                expected = {*SERVER_FILES, "manifest.json", "README.md", "USAGE.md", "SSH-NODES.md",
+                            *(f"agent_adapters/{m}.py" for m in ADAPTERS)}
+                self.assertEqual({e.filename for e in archive.infolist() if not e.is_dir()}, expected)
+                for info in archive.infolist():
+                    self.assertNotIn(marker.encode(), archive.read(info))
+                    self.assertEqual(info.extra, b"")
+            for path in (repo / "build/plugins").rglob("*"):
+                if path.is_file():
+                    self.assertNotIn(marker.encode(), path.read_bytes())
+                    self.assertNotIn(path.name, private)
+
     def test_all_directory_packages_share_the_same_service(self):
         with tempfile.TemporaryDirectory(prefix="runner package ") as temp:
             output = Path(temp) / "plugins"

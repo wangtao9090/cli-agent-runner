@@ -5,13 +5,16 @@ import json
 import re
 import shlex
 import time
+from collections.abc import Set
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import agent_locks
 import agent_runtime
+from agent_adapters import CLI_NAMES
 from agent_job_io import Redactor
+from agent_probes import INVENTORY_VERSION
 from cli_env import directory_policy
 
 _NODE = re.compile(r"[a-zA-Z0-9_-]{1,48}")
@@ -20,6 +23,7 @@ _ID = re.compile(r"[a-zA-Z0-9_.-]{1,128}")
 _MODES = ("read", "write", "full")
 _SETTINGS = ("node", "host", "runtime", "runner", "python", "distro", "modes", "allow_manage")
 _HEALTH_TTL = 300
+_CHOICES = ("local", "ssh", "later")
 
 
 def _ordinary():
@@ -92,6 +96,7 @@ def _read(root):
         records = json.loads((root / "nodes.json").read_text(encoding="utf-8"))
         if not isinstance(records, dict):
             raise ValueError
+        snapshots = agent_runtime._read_json(root / "node-inventory.json")
         for name, item in records.items():
             if not isinstance(item, dict) or item["node"] != name or type(item["enabled"]) is not bool:
                 raise ValueError
@@ -101,6 +106,20 @@ def _read(root):
                 raise ValueError
             if type(item["health"].get("checked_at", 0)) not in (int, float):
                 raise ValueError
+            health = item["health"]
+            if "clis" in health:
+                health["clis"] = _known_clis(health["clis"])
+            # 0.10 客户端的迟到响应会整体替换 health。仅在身份与当前授权仍匹配时合并清单。
+            snapshot = snapshots.get(name) if isinstance(snapshots, dict) else None
+            if (item["enabled"] and health.get("status") == "online" and item["node_id"]
+                    and isinstance(snapshot, dict) and snapshot.get("node_id") == item["node_id"]
+                    and isinstance(snapshot.get("inventory"), dict)):
+                health["inventory"] = snapshot["inventory"]
+                health["inventory_checked_at"] = snapshot.get("checked_at")
+            if "inventory" in health:
+                health["inventory"] = clean_inventory(health["inventory"], health.get("clis"))
+                if type(health.get("inventory_checked_at")) not in (int, float):
+                    health.pop("inventory_checked_at", None)
             if item["node_id"] is not None and not _ID.fullmatch(item["node_id"]):
                 raise ValueError
         return records
@@ -118,6 +137,16 @@ def _edit(root):
         agent_locks.acquire(lock)
         records = _read(root)
         yield records
+        snapshots = {}
+        for name, item in records.items():
+            health = item["health"]
+            inventory = health.pop("inventory", None)
+            checked = health.pop("inventory_checked_at", None)
+            if item["enabled"] and item["node_id"] and health.get("status") == "online" and inventory is not None:
+                snapshots[name] = {"node_id": item["node_id"], "checked_at": checked, "inventory": inventory}
+        cache = root / "node-inventory.json"
+        if snapshots or cache.exists():
+            agent_runtime._write_json_atomic(cache, snapshots)
         agent_runtime._write_json_atomic(root / "nodes.json", records)
 
 
@@ -144,6 +173,64 @@ def enabled(root: Path) -> list[str]:
     return sorted(name for name, item in _read(root).items() if item["enabled"])
 
 
+def setup(root: Path, choice: str | None = None) -> dict:
+    """只读登记情况或保存用户选择，不发现主机、不连接 SSH、不更改节点授权。"""
+    _ordinary()
+    configured = bool(_read(root))
+    path = root / "node-setup.json"
+    if choice is None:
+        saved = agent_runtime._read_json(path)
+        if isinstance(saved, dict) and saved.get("choice") in _CHOICES:
+            choice = saved["choice"]
+    else:
+        if choice not in _CHOICES:
+            raise ValueError("节点设置可选 local、ssh、later")
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        agent_runtime._write_json_atomic(path, {"choice": choice})
+    state = "configured" if configured else choice or "pending"
+    guidance = {
+        "pending": "选择 local 仅使用本机，ssh 设置远端节点，或 later 稍后再选。",
+        "ssh": "可显式调用 agent_nodes(action='discover') 查看 SSH 别名，"
+               "请用户逐台确认具体可信别名后再用 register 登记，禁止自动登记。用 check 检查连接。",
+    }.get(state, "")
+    if guidance:
+        guidance += "调用 agent_nodes(action='inventory') 查看本机 CLI 清单，省略 node 时仅查询本机。"
+    return {"state": state, "choice": choice, "completed": state in ("configured", "local"),
+            "needs_setup": state in ("pending", "ssh"), "guidance": guidance}
+
+
+def _known_clis(clis):
+    if isinstance(clis, (list, tuple)):
+        return list(dict.fromkeys(cli for cli in clis if cli in CLI_NAMES))
+    if isinstance(clis, Set):
+        return [cli for cli in CLI_NAMES if cli in clis]
+    return []
+
+
+def _capabilities(entry):
+    version = entry.get("version")
+    auth = entry.get("auth")
+    return {
+        "runnable": entry.get("runnable") if isinstance(entry.get("runnable"), bool) else None,
+        "version": version if isinstance(version, str) and INVENTORY_VERSION.fullmatch(version) else None,
+        "auth": auth if auth in ("logged_in", "unavailable") else "unknown",
+        "supported": entry.get("supported") if isinstance(entry.get("supported"), bool) else None,
+    }
+
+
+def clean_inventory(raw, clis) -> dict:
+    """清理本地缓存或远端报告，仅保留授权范围内明确已安装的已知 CLI。"""
+    if not isinstance(raw, dict):
+        return {}
+    result = {}
+    for cli in _known_clis(clis):
+        entry = raw.get(cli)
+        if not isinstance(entry, dict) or entry.get("installed") is not True:
+            continue
+        result[cli] = {"installed": True, **_capabilities(entry)}
+    return result
+
+
 def remember(root, snapshot, *, node_id=None, hello=None, error=None):
     """不持锁等待网络。拒绝使用探测期间被替换的登记记录。"""
     with _edit(root) as records:
@@ -152,23 +239,34 @@ def remember(root, snapshot, *, node_id=None, hello=None, error=None):
             raise ValueError("节点已停用或配置已更改，请重新检查")
         if item["node_id"] not in (None, node_id):
             raise ValueError("节点身份与之前登记的不符，拒绝连接")
+        now = time.time()
         if error:
             health = {"status": "unreachable", "error": error}
         else:
             if not isinstance(node_id, str) or not _ID.fullmatch(node_id):
                 raise ValueError("远端没有提供有效的节点身份")
             item["node_id"] = node_id
-            health = {k: hello[k] for k in ("system", "version", "clis", "running", "python", "hostname",
+            health = {k: hello[k] for k in ("system", "version", "running", "python", "hostname",
                                              "load", "cpu_count", "memory_available", "max_jobs", "git") if k in hello}
+            clis = _known_clis(hello.get("clis"))
+            health["clis"] = clis
+            # 单项预检不会刷新整机清单。即使复用缓存，也立即移除不再可见的项目。
+            if isinstance(hello.get("inventory"), dict):
+                health["inventory"] = clean_inventory(hello["inventory"], clis)
+                health["inventory_checked_at"] = now
+            elif isinstance(item["health"].get("inventory"), dict):
+                health["inventory"] = clean_inventory(item["health"]["inventory"], clis)
+                health["inventory_checked_at"] = item["health"].get("inventory_checked_at")
             preflight = hello.get("preflight")
             if isinstance(preflight, dict):
-                health["preflight"] = {k: preflight[k] for k in ("cli", "mode", "cwd", "installed", "version",
-                                                                  "auth", "ready", "reason") if k in preflight}
+                info = {k: preflight[k] for k in ("cli", "mode", "cwd", "installed", "ready", "reason") if k in preflight}
+                info.update({k: v for k, v in _capabilities(preflight).items() if k in preflight})
                 if preflight.get("mode", "read") not in item["modes"]:
-                    health["preflight"].update(ready=False, reason="本机登记的节点权限不允许此档位")
+                    info.update(ready=False, reason="本机登记的节点权限不允许此档位")
+                health["preflight"] = info
             health = Redactor.for_runner().clean(health)
             health["status"] = "online"
-        item["health"] = {**health, "checked_at": time.time()}
+        item["health"] = {**health, "checked_at": now}
 
 
 def _candidates():
@@ -191,8 +289,12 @@ def _candidates():
 
 def manage(root: Path, *, action="list", node=None, host=None, runtime="posix", runner=None,
            python=None, distro=None, modes=None, allow_manage=False, refresh=False, timeout=10,
-           cli=None, cwd=None, mode=None) -> dict:
+           cli=None, cwd=None, mode=None, choice=None) -> dict:
     _ordinary()
+    if action == "setup":
+        return setup(root, choice)
+    if choice is not None:
+        raise ValueError("choice 仅用于 setup")
     if action == "discover":
         return {"candidates": _candidates()}
     if action in ("list", "check"):
@@ -216,7 +318,7 @@ def manage(root: Path, *, action="list", node=None, host=None, runtime="posix", 
                 return {"nodes": list(pool.map(lambda i: check(i["node"]) if i["enabled"] else _view(i), items))}
         return {"nodes": [_view(i) for i in items]}
     if action not in ("register", "enable", "disable", "remove"):
-        raise ValueError("节点操作可选 list、discover、register、enable、disable、remove、check")
+        raise ValueError("节点操作可选 setup、list、discover、register、enable、disable、remove、check")
     _name(node)
     with _edit(root) as records:
         if action == "register":

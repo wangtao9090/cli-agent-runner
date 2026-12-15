@@ -75,6 +75,16 @@ class FindBinTests(unittest.TestCase):
     def test_find_bin_missing_returns_none(self):
         self.assertIsNone(cli_env.find_bin("definitely-not-a-command-xyz"))
 
+    def test_probe_and_launch_ignore_relative_paths(self):
+        from agent_adapters.common import executable
+        from agent_types import AdapterError
+        os.environ["X_BIN"] = "./fake"
+        with patch.dict(os.environ, PATH=".:bin"):
+            self.assertNotIn(".", cli_env.normalized_path().split(os.pathsep))
+            self.assertIsNone(cli_env.find_bin("fake", "X_BIN"))
+            with self.assertRaises(AdapterError):
+                executable("fake", "X_BIN")
+
     def test_find_bin_finds_sh(self):
         found = cli_env.find_bin("sh")
         self.assertIsNotNone(found)

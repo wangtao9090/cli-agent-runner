@@ -71,7 +71,10 @@ class RemoteServiceTests(unittest.TestCase):
                     agent_runner.cancel_job(path.parent.name)
 
     def respond(self, answer="已处理", sleep=0):
-        helpers.set_behavior(self.codex, routes=[{"prefix": ["--version"], "stdout": "offline"}],
+        helpers.set_behavior(self.codex, routes=[{"prefix": ["--version"], "stdout": "codex-cli 1.2.3"},
+                                                {"prefix": ["debug", "models"], "stdout": json.dumps({
+                                                    "models": [{"slug": "offline-model"}]})},
+                                                {"prefix": ["login", "status"], "stderr": "Logged in using ChatGPT"}],
                              events=[{"type": "thread.started", "thread_id": "conversation-1"},
                                      {"type": "turn.started"},
                                      {"type": "item.completed", "item": {"type": "agent_message", "text": answer}},
@@ -89,6 +92,18 @@ class RemoteServiceTests(unittest.TestCase):
     def start(self, **changes):
         params = dict(node="desk", cli="codex", mode="read", cwd=str(self.repo), prompt="检查临时仓库")
         return self.call(**{**params, **changes})
+
+    def test_inventory_only_reveals_authorized_remote_clis(self):
+        report = agent_service.inventory(self.root, node="desk", refresh=True)["nodes"][0]
+        self.assertEqual(report["clis"], ["codex"])
+        self.assertFalse(report["stale"])
+        self.assertTrue(report["inventory"]["codex"]["runnable"])
+        self.assertEqual(report["inventory"]["codex"]["auth"], "logged_in")
+        self.assertNotIn(str(self.repo), json.dumps(report))
+        self.policy(clis=[])
+        result = agent_service.inventory(self.root, node="desk", refresh=True)["nodes"][0]
+        self.assertFalse(result["inventory"])
+        self.assertEqual(self.executions(), [])
 
     def test_lost_receipt_reconciles_without_replaying_or_double_counting(self):
         (self.base / "drop-start").touch()

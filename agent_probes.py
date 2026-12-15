@@ -12,6 +12,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import TypedDict, NotRequired
@@ -29,6 +30,11 @@ _EXECUTABLES = {'antigravity': ('agy', 'AGY_BIN'), 'trae': ('traecli', 'TRAE_BIN
 # 新版本才提供这些隔离能力。旧版本及预览版不能靠参数猜测实现。
 _MINIMUM_VERSIONS = {'opencode': (2, 2, 6), 'kiro': (3, 9, 0)}
 _PINNED_VERSIONS = {'deepseek': '0.2.3-alpha.4'}
+_INVENTORY_TIMEOUT = 5.0
+INVENTORY_VERSION = re.compile(
+    r'[0-9]{1,9}(?:\.[0-9]{1,9}){1,2}'
+    r'(?:-(?:alpha|beta|rc|dev|preview|nightly)(?:[.-]?[0-9]{1,9})?)?'
+    r'(?:\+[0-9]{1,9})?', re.I | re.ASCII)
 COMMON_ENV = ('HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM',
               'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
               'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy')
@@ -268,10 +274,15 @@ def _error(output, code):
     return ProbeError(f'目录命令失败（退出码 {code}）')
 
 
+def cli_binary(cli):
+    if cli not in CLIS:
+        return None
+    return find_bin(*_EXECUTABLES.get(cli, (cli, cli.upper() + '_BIN')))
+
+
 class _Commands:
-    def __init__(self, cli, cwd, timeout, stop):
-        name, override = _EXECUTABLES.get(cli, (cli, cli.upper() + '_BIN'))
-        self.exe = find_bin(name, override)
+    def __init__(self, cli, cwd, timeout, stop, *, binary=None):
+        self.exe = binary or cli_binary(cli)
         self.cwd = cwd
         self.end = time.monotonic() + timeout
         self.stop = stop
@@ -313,17 +324,20 @@ class _Commands:
             if proc.stderr is not None:
                 proc.stderr.close()
 
-    def run(self, *args):
+    def capture(self, *args):
         with self.process(args, capture_stderr=True) as proc:
             while True:
                 try:
                     stdout, stderr = proc.communicate(timeout=self.remaining())
-                    break
+                    return proc.returncode, stdout, stderr
                 except subprocess.TimeoutExpired:
                     pass
-            if proc.returncode:
-                raise _error((stderr + stdout).decode(errors='replace'), proc.returncode)
-            return (stdout or stderr).decode(errors='replace')
+
+    def run(self, *args):
+        code, stdout, stderr = self.capture(*args)
+        if code:
+            raise _error((stderr + stdout).decode(errors='replace'), code)
+        return (stdout or stderr).decode(errors='replace')
 
     def exchange(self, args, messages, extract):
         # 每一条请求都等到相应 ID 的成功应答再继续。stdio 可能一直保持打开。
@@ -440,6 +454,77 @@ def _parse_version(text):
     # 只存版本号，避免首次运行提示、路径或环境诊断进入缓存。
     match = re.search(r'(?<![\w.])v?(\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?)(?!\w|\.\d)', text)
     return match[1] if match else None
+
+
+def _codex_auth(cmd):
+    # 原生命令可能写 stderr，且输出中可能带账号或密钥片段。只读取明确的登录标志。
+    code, stdout, stderr = cmd.capture('login', 'status')
+    lines = (stdout + b'\n' + stderr).decode(errors='replace').splitlines()
+    if not code and any(re.fullmatch(r'logged in(?: (?:using|with) .+)?', s.strip(), re.I) for s in lines):
+        return 'logged_in'
+    if code and any(re.fullmatch(r'not logged in[.!]?', s.strip(), re.I) for s in lines):
+        return 'unavailable'
+    return 'unknown'
+
+
+def _claude_auth(cmd):
+    code, stdout, _ = cmd.capture('auth', 'status', '--json')
+    try:
+        status = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return 'unknown'
+    logged_in = status.get('loggedIn') if isinstance(status, dict) else None
+    if logged_in is True and code == 0:
+        return 'logged_in'
+    return 'unavailable' if logged_in is False else 'unknown'
+
+
+def _inspect_cli(cli, binary, row, deadline, stop):
+    if time.monotonic() >= deadline or (stop is not None and stop.is_set()):
+        return
+    try:
+        with tempfile.TemporaryDirectory(prefix='cli-agent-runner-inspect-') as cwd:
+            cmd = _Commands(cli, cwd, 0, stop, binary=binary)
+            cmd.end = min(deadline, time.monotonic() + _INVENTORY_TIMEOUT / 2)
+            code, stdout, stderr = cmd.capture('--version')
+            row['runnable'] = not code
+            if code:
+                return
+            version = _parse_version((stdout or stderr).decode(errors='replace'))
+            # 禁止把形似版本的任意后缀、诊断、账号或可执行文件路径写入节点缓存。
+            if version and INVENTORY_VERSION.fullmatch(version):
+                row['version'] = version
+                try:
+                    if cli in _MINIMUM_VERSIONS or cli in _PINNED_VERSIONS:
+                        _check_supported_version(cli, version)
+                    row['supported'] = True
+                except ProbeError:
+                    row['supported'] = False
+            if cli in ('codex', 'claude') and directory_policy() is None:
+                cmd.end = deadline
+                row['auth'] = _codex_auth(cmd) if cli == 'codex' else _claude_auth(cmd)
+    except ProbeError:
+        pass  # 超时或取消不能证明 CLI 不可用。
+    except OSError:
+        if row['runnable'] is None:
+            row['runnable'] = False
+
+
+def inventory(clis=CLIS, stop=None):
+    """只检查策略允许的命令，所有 CLI 共享时限。未核验的能力和登录状态保持未知。"""
+    policy = directory_policy()
+    allowed = policy.clis if policy else CLIS
+    selected = {cli: cli_binary(cli) for cli in dict.fromkeys(clis) if cli in allowed}
+    rows = {cli: dict(installed=bool(binary), runnable=None if binary else False, version=None,
+                      auth='unknown', supported=None) for cli, binary in selected.items()}
+    installed = [cli for cli, binary in selected.items() if binary]
+    if installed and not (stop is not None and stop.is_set()):
+        deadline = time.monotonic() + _INVENTORY_TIMEOUT
+        with ThreadPoolExecutor(max_workers=min(8, len(installed)), thread_name_prefix='cli-inventory') as pool:
+            pending = [pool.submit(_inspect_cli, cli, selected[cli], rows[cli], deadline, stop) for cli in installed]
+            for task in pending:
+                task.result()
+    return rows
 
 
 def require_supported_version(cli: str) -> None:

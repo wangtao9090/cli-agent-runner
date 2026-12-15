@@ -156,10 +156,13 @@ class SSHTests(unittest.TestCase):
         import sys
         # 用隔离的临时 HOME 执行仓库的真实 JSON 入口，不连接任何主机，不派发 CLI。
         remote = self.root.parent / "remote"
+        remote.mkdir()
+        (remote / "remote-policy.json").write_text(json.dumps({"clis": ["codex"]}))
         self.fake.write_text(
             f"#!{sys.executable}\nimport os, sys\n"
             f"os.environ['HOME'] = {str(self.root.parent)!r}\n"
             f"os.environ['CLI_AGENT_RUNNER_DATA_DIR'] = {str(remote)!r}\n"
+            f"os.environ['CODEX_BIN'] = {str(remote / 'missing-codex')!r}\n"
             f"script = {str(helpers.REPO_ROOT / 'agent_remote.py')!r}\n"
             "os.execv(sys.executable, [sys.executable, '-E', '-X', 'utf8', '-u', script])\n"
         )

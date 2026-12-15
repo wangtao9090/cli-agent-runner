@@ -34,6 +34,57 @@ DEFAULT_WAIT_SEC = 30
 MAX_WAIT_SEC = 1500
 # 目录刷新和派发前置检查可能阻塞。取消使用独立线程执行。
 _cancel_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="runner-cancel")
+_SETUP_CHOICES = ["local", "ssh", "later"]
+_SETUP_GUIDE = (
+    "首次加载 CLI Agent Runner。请先询问用户选择仅本机、配置 SSH 节点或稍后配置，"
+    "用 agent_nodes(action='setup', choice='local'|'ssh'|'later') 保存选择。"
+    "也可调用 agent_nodes(action='setup', interactive=true) 请求表单。"
+    "无需选择即可用本机。仅在用户明确选择后发现 SSH 别名，逐台确认后才登记。"
+    "用 agent_nodes(action='inventory') 查询检测到的 CLI。不要索取密码或密钥。"
+)
+
+
+def startup_instructions(root):
+    if directory_policy() is not None:
+        return None
+    try:
+        state = agent_nodes.setup(root)
+    except (ValueError, OSError):
+        return "节点设置无法读取，请检查用户数据目录。仍可使用本机任务。"
+    if state["completed"]:
+        return None
+    if state["state"] == "ssh":
+        return state["guidance"]
+    return _SETUP_GUIDE
+
+
+async def setup_nodes(root, *, choice=None, interactive=False):
+    if interactive and choice is not None:
+        raise ValueError("interactive 与 choice 只能选一个")
+    state = await asyncio.to_thread(agent_nodes.setup, root, choice)
+    if not interactive or state["completed"] or state["state"] == "ssh":
+        return state
+    # 仅显式进入配置时请求表单。初始化、工具枚举及普通任务均不等待交互。
+    ctx = app.request_context
+    capability = getattr(ctx.session.client_params.capabilities, "elicitation", None)
+    if getattr(capability, "form", None) is None or not hasattr(ctx.session, "elicit_form"):
+        return {**state, "form": "unsupported", "choices": _SETUP_CHOICES}
+    schema = {"type": "object", "required": ["choice"], "properties": {
+        "choice": {"type": "string", "title": "执行位置", "enum": _SETUP_CHOICES,
+                   "description": "local 仅本机，ssh 选择可信节点，later 稍后配置"}}}
+    try:
+        async with asyncio.timeout(45):
+            result = await ctx.session.elicit_form(
+                message="选择 CLI Agent Runner 的执行位置。配置 SSH 时还需逐台确认，当前不会连接。",
+                requestedSchema=schema, related_request_id=ctx.request_id)
+    except Exception:
+        return {**state, "form": "unavailable", "choices": _SETUP_CHOICES}
+    if result.action != "accept":
+        return {**state, "form": result.action}
+    content = result.content or {}
+    if set(content) != {"choice"} or content.get("choice") not in _SETUP_CHOICES:
+        raise ValueError("配置选择无效，没有保存")
+    return await asyncio.to_thread(agent_nodes.setup, root, content["choice"])
 
 
 @app.list_tools()
@@ -160,10 +211,13 @@ async def list_tools() -> list[types.Tool]:
             "limit": {"type": "number", "exclusiveMinimum": 0},
             "threshold": {"type": "number", "minimum": 0, "maximum": 100},
         }, ("cli", "action")),
-        management_tool("agent_nodes", "发现本机 SSH 别名，登记、停用或检查授权节点。"
+        management_tool("agent_nodes", "setup 查看首次配置，用户可选择 local、ssh 或 later，interactive=true 请求表单。"
+                        "inventory 查看自动检测的 CLI、可执行性、登录和版本状态，默认仅本机，node=all 含已启用节点。"
+                        "discover 仅读取本机 SSH 别名。仅在用户确认具体机器后 register。"
                         "仅登记已信任的设备。register 需要 node，host 是 SSH 别名，默认仅允许 read。"
                         "check 可传 cli、cwd、mode 检查远端环境，不能保证真实推理成功。", {
-            "action": {"enum": ["list", "discover", "register", "check", "enable", "disable", "remove"]},
+            "action": {"enum": ["setup", "inventory", "list", "discover", "register", "check", "enable", "disable", "remove"]},
+            "choice": {"enum": _SETUP_CHOICES}, "interactive": boolean,
             "runtime": {"enum": ["windows", "posix", "wsl"]}, "host": string, "runner": string,
             "python": string, "distro": string, "mode": modes, "cwd": string, "refresh": boolean,
             "modes": {"type": "array", "items": modes, "minItems": 1, "uniqueItems": True},
@@ -242,7 +296,19 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> (
             else:
                 data = (await asyncio.to_thread(agent_ssh.call, root, node, "models", params, 120))["models"]
         elif name == "agent_nodes":
-            data = await asyncio.to_thread(agent_nodes.manage, root, **arguments)
+            action = params.pop("action", "list")
+            if action == "setup":
+                if "node" in arguments or params.keys() - {"choice", "interactive"}:
+                    raise ValueError("setup 仅接受 choice 或 interactive")
+                data = await setup_nodes(root, **params)
+            elif action == "inventory":
+                if params.keys() - {"refresh", "cli", "timeout"}:
+                    raise ValueError("inventory 仅接受 node、cli、refresh 和 timeout")
+                data = await asyncio.to_thread(agent_service.inventory, root, node=node, **params)
+            else:
+                if {"choice", "interactive"} & params.keys():
+                    raise ValueError("只有 setup 接受 choice 或 interactive")
+                data = await asyncio.to_thread(agent_nodes.manage, root, **arguments)
         elif name == "agent_usage":
             data = await asyncio.to_thread(agent_service.usage, root, arguments)
         elif name == "agent_manage":
@@ -264,6 +330,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> (
 
 async def main() -> None:
     # 任务、会话和写锁沿用本次启动时目录缓存选定的物理根。
+    app.instructions = startup_instructions(catalog.root)
     if directory_policy() is None:
         os.environ[DATA_DIR_ENV] = str(catalog.root)
     refresh = asyncio.create_task(catalog.run_periodic())

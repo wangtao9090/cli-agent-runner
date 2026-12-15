@@ -105,7 +105,8 @@ class DirectoryServerTests(unittest.IsolatedAsyncioTestCase):
                 args=[str(ROOT / "server.py"), "--directory-mode"], cwd=str(self.repo), env=self.environment)
             async with stdio_client(params) as (read, write):
                 async with ClientSession(read, write) as session:
-                    await session.initialize()
+                    handshake = await session.initialize()
+                    self.assertIsNone(handshake.instructions)
                     return await body(session)
         return await asyncio.wait_for(run(), timeout=30)
 
@@ -117,6 +118,8 @@ class DirectoryServerTests(unittest.IsolatedAsyncioTestCase):
             response = await session.call_tool("agent_models", {"refresh": True})
             self.assertEqual(json.loads(response.content[0].text), [])
             for tool, args in (
+                ("agent_nodes", {"action": "setup", "choice": "ssh"}),
+                ("agent_nodes", {"action": "inventory", "refresh": True}),
                 ("agent_models", {"cli": "claude", "refresh": True}),
                 ("agent", {"cli": "claude", "cwd": str(self.repo), "prompt": "检查", "mode": "read"}),
             ):

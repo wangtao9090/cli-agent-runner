@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 
 import helpers
@@ -70,6 +70,7 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
             self.bins["CODEX_BIN"],
             routes=[
                 {"prefix": ["--version"], "stdout": "codex-cli 1.2.3\n"},
+                {"prefix": ["login", "status"], "stderr": "Logged in using ChatGPT\n"},
                 {"prefix": ["debug", "models"], "sleep": probe_sleep, "stdout": json.dumps({
                     "models": [{
                         "slug": model,
@@ -87,13 +88,12 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
             exit_code=task_exit_code,
         )
 
-    async def with_session(self, body, *, default_data_dir=False, extra_env=None, single_worker=False):
-        inherited = {k: v for k, v in os.environ.items() if not k.startswith(("CLI_AGENT_RUNNER_", "AI_CREW_"))}
-        env = {**inherited, **{k: str(v) for k, v in self.bins.items()},
+    async def with_session(self, body, *, default_data_dir=False, extra_env=None, single_worker=False,
+                           elicitation_callback=None):
+        env = {"HOME": str(self.tmp), "CLI_AGENT_RUNNER_USAGE_PROBES": "0",
+               **{k: str(v) for k, v in self.bins.items()},
                "CODEX_HOME": str(self.tmp / "codex-home"), **(extra_env or {})}
-        if default_data_dir:
-            env["HOME"] = str(self.tmp)
-        else:
+        if not default_data_dir:
             env["CLI_AGENT_RUNNER_DATA_DIR"] = str(self.tmp / "state")
         root = Path(os.environ.get("CLI_AGENT_RUNNER_TEST_SERVER_DIR", ROOT))
         args = ["-c", _SINGLE_WORKER_SERVER, str(root)] if single_worker else [str(root / "server.py")]
@@ -101,8 +101,9 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
 
         async def run():
             async with stdio_client(params) as (read, write):
-                async with ClientSession(read, write) as session:
+                async with ClientSession(read, write, elicitation_callback=elicitation_callback) as session:
                     handshake = await session.initialize()
+                    self.instructions = handshake.instructions
                     self.assertEqual(handshake.serverInfo.name, "cli-agent-runner")
                     return await body(session)
 
@@ -111,6 +112,97 @@ class StdioServerTests(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def text(result) -> str:
         return "\n".join(c.text for c in result.content if c.type == "text")
+
+    async def test_first_load_is_nonblocking_and_local_choice_survives_restart(self):
+        state = self.tmp / "state"
+        calls = []
+
+        async def form(ctx, params):
+            calls.append(params.requestedSchema)
+            return types.ElicitResult(action="accept", content={"choice": "local"})
+
+        async def first(session):
+            self.assertIn("agent_nodes", self.instructions)
+            await session.list_tools()
+            pending = await session.call_tool("agent_nodes", {"action": "setup"})
+            self.assertEqual(pending.structuredContent["state"], "pending")
+            self.assertEqual(calls, [])
+            self.assertFalse((state / "node-setup.json").exists())
+            selected = await session.call_tool("agent_nodes", {"action": "setup", "interactive": True})
+            self.assertEqual(selected.structuredContent["state"], "local")
+            self.assertEqual(calls[0]["properties"]["choice"]["enum"], ["local", "ssh", "later"])
+
+        async def again(session):
+            self.assertIsNone(self.instructions)
+            selected = await session.call_tool("agent_nodes", {"action": "setup", "interactive": True})
+            self.assertTrue(selected.structuredContent["completed"])
+            self.assertEqual(len(calls), 1)
+            self.assertFalse((state / "nodes.json").exists())
+
+        for test in (first, again):
+            await self.with_session(test, elicitation_callback=form)
+
+    async def test_setup_manual_fallback_later_and_explicit_discovery(self):
+        home = self.tmp / "home"
+        (home / ".ssh").mkdir(parents=True)
+        (home / ".ssh/config").write_text("Host example-candidate\n")
+        async def first(session):
+            params = {"action": "setup", "interactive": True}
+            result = await session.call_tool("agent_nodes", params)
+            self.assertEqual(result.structuredContent["form"], "unsupported")
+            self.assertNotIn("example-candidate", self.text(result))
+            for invalid in (dict(params, choice="ssh"), dict(action="register", node="foo", choice="local")):
+                self.assertTrue((await session.call_tool("agent_nodes", invalid)).isError)
+            result = await session.call_tool("agent_nodes", {"action": "setup", "choice": "later"})
+            self.assertEqual(result.structuredContent["state"], "later")
+
+        async def again(session):
+            self.assertIn("agent_nodes", self.instructions)
+            setup = await session.call_tool("agent_nodes", {"action": "setup", "choice": "ssh"})
+            self.assertIn("discover", setup.structuredContent["guidance"])
+            self.assertNotIn("example-candidate", self.text(setup))
+            discovered = await session.call_tool("agent_nodes", {"action": "discover"})
+            self.assertEqual(discovered.structuredContent["candidates"], ["example-candidate"])
+            self.assertFalse((self.tmp / "state/nodes.json").exists())
+
+        for test in (first, again):
+            await self.with_session(test, extra_env={"HOME": str(home)})
+
+    async def test_setup_cancel_or_invalid_form_never_registers(self):
+        actions = iter(("cancel", "decline", "accept"))
+        async def form(ctx, params):
+            return types.ElicitResult(action=next(actions), content={"choice": "ssh", "host": "not-allowed"})
+        async def body(session):
+            for action in ("cancel", "decline", "accept"):
+                reply = await session.call_tool("agent_nodes", {"action": "setup", "interactive": True})
+                if action == "accept":
+                    self.assertTrue(reply.isError)
+                else:
+                    self.assertEqual(reply.structuredContent["form"], action)
+            for name in ("nodes.json", "node-setup.json"):
+                self.assertFalse((self.tmp / "state" / name).exists())
+        await self.with_session(body, elicitation_callback=form)
+
+    async def test_auto_inventory_distinguishes_supported_from_installed(self):
+        async def body(session):
+            snapshot = self.tmp / "state/inventory.json"
+            for _ in range(100):
+                if snapshot.exists():
+                    break
+                await asyncio.sleep(.05)
+            self.assertTrue(snapshot.exists())
+            reply = await session.call_tool("agent_nodes", {"action": "inventory", "node": "all"})
+            local, = reply.structuredContent["nodes"]
+            self.assertEqual(local["node"], "local")
+            self.assertNotIn("kimi", local["clis"])
+            self.assertEqual(local["inventory"]["codex"]["auth"], "logged_in")
+            self.assertTrue(local["inventory"]["codex"]["runnable"])
+            self.assertFalse(local["inventory"]["copilot"]["runnable"])
+            self.assertNotIn(str(self.tmp), snapshot.read_text())
+            self.assertNotIn("ChatGPT", snapshot.read_text())
+            self.assertEqual((await session.call_tool("agent_nodes", {"action": "list"})).structuredContent,
+                             {"nodes": []})
+        await self.with_session(body, extra_env={"KIMI_BIN": str(self.tmp / "nonexistent")})
 
     async def test_usage_pause_resume_budget_and_page(self):
         async def body(session):

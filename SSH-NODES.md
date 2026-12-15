@@ -4,6 +4,46 @@
 
 以下机器名、路径、任务号和会话号均为示例。代码块上方标出 MCP 工具名，调用时只传对应 JSON 对象。
 
+## 首次配置
+
+普通版启动时读取当前用户的设置。有已登记节点（含停用节点）或用户已选择仅本机时，沿用原配置。新用户会在 MCP 初始化说明中收到配置指引。能否直接显示指引由客户端决定。初始化和列出工具都不会弹窗、等待输入或读取 SSH 别名。如果客户端没有展示指引，可以直接要求助手“配置 CLI Agent Runner 的执行节点”。
+
+以下操作均通过 `agent_nodes` 调用。先查看状态，省略 `interactive` 时仅查询。支持 MCP 表单的客户端可用第二个请求打开选择界面，拒绝、取消或超时都不保存。客户端不支持表单时，请用户在对话中选择，再显式提供 `choice`。
+
+```json
+{"action":"setup"}
+```
+
+```json
+{"action":"setup","interactive":true}
+```
+
+```json
+{"action":"setup","choice":"local"}
+```
+
+| 选择 | 效果 |
+| --- | --- |
+| `local` | 仅在本机开始使用，后续仍可主动添加节点。 |
+| `ssh` | 返回配置步骤。用户要求查看候选时调用 `discover`，逐台确认具体机器、权限和远端路径后才调用 `register`。 |
+| `later` | 本次仍可使用本机，下次启动继续提供引导。 |
+
+选择首启选项不会变更已登记节点的授权。停用已有节点请用 `disable`。请勿在 MCP 参数中提供密码、密钥或令牌。SSH 身份验证由用户自己的 SSH 客户端负责。
+
+## 查看可用 CLI
+
+调用 `agent_nodes` 的 `inventory`，默认查看本机。下例按需刷新所有已启用机器，也可将 `all` 换成具体节点名。传 `cli` 可筛选返回条目。
+
+```json
+{"action":"inventory","node":"all","refresh":true}
+```
+
+- `clis` 只列出当前可见且在允许范围内的可执行文件。缺少条目可能表示未安装、路径不可见或策略未授权。模型目录与账本仍能显示适配器及历史记录。
+- `inventory` 以 CLI 名称索引。检查 `installed`、`runnable`（版本命令是否成功）、`version` 和 `supported`（是否通过已知的版本要求）。`auth` 只解析 Codex 和 Claude Code 原生登录命令的明确信号，返回 `logged_in`、`unavailable` 或 `unknown`。其他 CLI 保持 `unknown`。超时或无法判断时保留未知值。
+- `checked_at` 是本次完整清单的 Unix 时间，`stale` 表示超过 60 秒或没有完整检查。旧版远端若仅提供名称，其他字段保持未知。离线节点单独返回错误。需要确认具体项目和权限时，继续用 `check` 传入 `cli`、`cwd` 和 `mode`。
+- 每分钟的清单检查仅运行版本命令及受支持的登录状态命令，不发起模型任务。探测会补齐常见的绝对安装路径，忽略相对路径。只在可信的 CLI 环境中启用服务。
+- 首次选择保存在 `node-setup.json`，节点登记保存在 `nodes.json`。本机与远端的检测结果分别缓存在 `inventory.json` 和 `node-inventory.json`，均位于用户的 Runner 数据目录。远端可见范围由执行端的 `remote-policy.json` 决定。部署时不要复制用户数据目录。已有节点若升级到新路径，请保留原数据目录和节点身份。
+
 ## 1. 准备远端
 
 在发起端安装[普通版服务](README.md#ordinary-server-and-claude-desktop-extension)，将以下别名示例按实际情况加入 `~/.ssh/config`。用运行 MCP 的同一系统用户配置 SSH。已有桌面远控连接的设备仍需单独配置 OpenSSH。
@@ -123,7 +163,7 @@ Linux 示例仅允许在指定项目中派发 Codex 只读任务。
 | --- | --- |
 | `enabled`、`health.status`、`health.stale` | 节点应已启用且为 `online`。未检查或缓存达到 5 分钟时需重新核实。`unreachable` 时查看 `health.error`。 |
 | `health.clis`、`health.running`、`health.max_jobs` | 确认目标 CLI 可见、并发未满。结合 `load`、`cpu_count`、`memory_available` 选择机器。部分系统不会报告全部指标。 |
-| `health.preflight.ready` | `true` 表示本次预检通过，仍需真实任务验证。`false` 时读 `reason`。`null` 表示信息不足。当前只有 Codex 明确核验登录状态。例行刷新会清除旧预检，按需重新 `check`。 |
+| `health.preflight.ready` | `true` 表示本次预检通过，仍需真实任务验证。`false` 时读 `reason`。`null` 表示信息不足。当前 Codex 和 Claude Code 可核验登录状态。例行刷新会清除旧预检，按需重新 `check`。 |
 
 任务由调用方选择节点，Runner 不会自动切换。用 `agent_models` 查询该节点的模型目录。
 

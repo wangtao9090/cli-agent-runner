@@ -132,6 +132,29 @@ sys.stdout.buffer.write(b'{"account":{"email":"private@example.invalid"')
             with self.assertRaisesRegex(ValueError, "原生可执行文件"):
                 windows.execute(self.directory, self.attempt, spec, request, lambda: None, set())
 
+    @unittest.skipUnless(os.name == "nt", "Windows 原生 PATH 搜索")
+    def test_version_and_dispatch_use_same_exe_even_if_cmd_is_first(self):
+        import agent_probes
+        from agent_adapters.common import executable
+        from agent_types import AdapterError
+        from contextlib import chdir
+        shim = self.directory / "npm"
+        native = self.directory / "native"
+        shim.mkdir()
+        native.mkdir()
+        (self.directory / "codex.exe").touch()
+        (shim / "codex.cmd").touch()
+        binary = native / "codex.exe"
+        binary.touch()
+        env = {"PATH": os.pathsep.join((".", str(shim), str(native))), "CODEX_BIN": ""}
+        with chdir(self.directory), patch.dict(os.environ, env):
+            self.assertEqual(agent_probes.cli_binary("codex"), str(binary))
+            self.assertEqual(executable("codex", "CODEX_BIN"), str(binary))
+            os.environ["CODEX_BIN"] = str(shim / "codex.cmd")
+            self.assertIsNone(agent_probes.cli_binary("codex"))
+            with self.assertRaises(AdapterError):
+                executable("codex", "CODEX_BIN")
+
     def test_success_with_unicode_pipe_and_no_unredacted_output_file(self):
         script = (
             "import json, os, sys;"

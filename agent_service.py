@@ -11,6 +11,7 @@ import time
 import uuid
 
 import agent_nodes
+import agent_probes
 import agent_remote
 import agent_runner as jobs
 import agent_runtime as io
@@ -161,33 +162,104 @@ def usage(root, params):
     return {"nodes": reports, "accounts": groups}
 
 
-def refresh(root, stop):
+def _local_inventory(root, refresh, stop=None):
+    """定时刷新和按需查询共享快照。锁内再次检查，合并多个 MCP 客户端的并发探测。"""
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = root / "inventory.json"
+    requested = time.time()
+    with jobs._guard(root / "inventory.lock"):
+        cached = io._read_json(path)
+        if isinstance(cached, dict) and isinstance(cached.get("inventory"), dict):
+            checked = cached.get("checked_at")
+            if (type(checked) in (float, int) and 0 <= time.time() - checked < INTERVAL
+                    and (not refresh or checked >= requested)):
+                return checked, agent_nodes.clean_inventory(cached["inventory"], agent_probes.CLIS)
+        raw = agent_probes.inventory(stop=stop)
+        data = agent_nodes.clean_inventory(raw, agent_probes.CLIS)
+        checked = time.time()
+        if stop is None or not stop.is_set():
+            io._write_json_atomic(path, {"checked_at": checked, "inventory": data})
+        return checked, data
+
+
+def inventory(root, *, node="local", refresh=False, cli=None, timeout=20):
+    """只列出已安装且允许公开的适配器。旧版远端只有名称，其他字段保持未知。"""
+    if directory_policy() is not None:
+        raise ValueError("目录版不提供节点清单")
+    if cli is not None and cli not in agent_probes.CLIS:
+        raise ValueError("不支持的 CLI")
+
+    def fetch(name):
+        if name == "local":
+            checked, data = _local_inventory(root, refresh)
+            status = "online"
+        else:
+            item = agent_nodes.get(root, name)
+            health = item["health"]
+            if refresh or health.get("status") == "unknown":
+                health = agent_nodes.manage(root, action="check", node=name, timeout=timeout)["health"]
+            status = health.get("status", "unknown")
+            if status != "online":
+                return {"node": name, "status": status, "error": health.get("error"),
+                        "checked_at": health.get("checked_at"), "stale": True, "clis": [], "inventory": {}}
+            checked = health.get("inventory_checked_at")
+            names = health.get("clis", [])
+            data = agent_nodes.clean_inventory(health.get("inventory", {}), names)
+            for key in agent_probes.CLIS:
+                if key in names and key not in data:
+                    data[key] = dict(installed=True, runnable=None, supported=None, auth="unknown", version=None)
+        if cli is not None:
+            data = {cli: data[cli]} if cli in data else {}
+        return {"node": name, "status": status, "checked_at": checked,
+                "stale": type(checked) not in (float, int) or not 0 <= time.time() - checked < INTERVAL,
+                "clis": list(data), "inventory": data}
+
+    if node != "all":
+        return {"nodes": [fetch(node)]}
+
+    def safe_fetch(name):
+        try:
+            return fetch(name)
+        except (OSError, ValueError):
+            return {"node": name, "status": "unknown", "stale": True, "clis": [], "inventory": {},
+                    "error": "无法读取该节点的 CLI 清单"}
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        return {"nodes": list(pool.map(safe_fetch, ["local", *agent_nodes.enabled(root)]))}
+
+
+def refresh(root, stop, *, inventory_only=False):
+    if directory_policy() is not None:
+        raise ValueError("目录版不运行用量和节点采集器")
     import agent_usage
-    def run(name):
+    workers = []
+
+    def run(name, fn, args):
         if stop.is_set():
             return
         try:
-            if name == "local":
-                agent_usage.refresh_due(root, stop)
-            else:
-                agent_ssh.call(root, name, "refresh", {}, 45)
+            fn(*args)
         except Exception as exc:
-            logger.warning("用量刷新失败 %s (%s)", name, type(exc).__name__)
+            logger.warning("刷新失败 %s (%s)", name, type(exc).__name__)
+
     # 每个节点有独立 SSH 超时。MCP 关闭时不能被不可达节点拖住退出。
-    local = threading.Thread(target=run, args=("local",), daemon=True)
-    local.start()
-    workers = [local]
-    for name in agent_nodes.enabled(root):
-        worker = threading.Thread(target=run, args=(name,), daemon=True)
+    def launch(name, fn, *args):
+        worker = threading.Thread(target=run, args=(name, fn, args), daemon=True)
         worker.start()
         workers.append(worker)
+
+    if not inventory_only:
+        launch("local usage", agent_usage.refresh_due, root, stop)
+    launch("local inventory", _local_inventory, root, True, stop)
+    for name in agent_nodes.enabled(root):
+        launch(name, agent_ssh.call, root, name, "hello" if inventory_only else "refresh", {}, 45)
     for worker in workers:
         while worker.is_alive() and not stop.is_set():
             worker.join(.2)
 
 
 def watch(root, stop=None, *, interval=INTERVAL):
-    """根据单调时钟安排整分钟刷新。每个数据根只让一个进程发起远程轮询。"""
+    """每个数据根每分钟刷新一次。兼容仍在运行的 0.10 客户端，其时钟只覆盖用量。"""
     if directory_policy() is not None:
         raise ValueError("目录版不运行用量采集器")
     stop = stop or threading.Event()
@@ -196,17 +268,26 @@ def watch(root, stop=None, *, interval=INTERVAL):
     while not stop.is_set():
         delay = interval
         try:
+            inventory_only = False
             with jobs._guard(root / "usage-tick.lock"):
                 last = io._read_json(stamp) or {}
                 now = time.monotonic()
                 delta = now - last.get("tick", -interval)
                 due = not (0 <= delta < interval and abs(time.time() - last.get("time", 0) - delta) < interval)
                 if due:
-                    io._write_json_atomic(stamp, {"tick": now, "time": time.time()})
+                    io._write_json_atomic(stamp, {"tick": now, "time": time.time(), "inventory": True})
                 else:
                     delay -= delta
-            if due:
-                refresh(root, stop)
+                    if not last.get("inventory"):
+                        # 旧服务先取得本轮用量时钟。稍后补一次清单，不重查账号或推迟下一轮。
+                        grace = min(5, interval / 4)
+                        if delta < grace:
+                            delay = grace - delta
+                        else:
+                            io._write_json_atomic(stamp, {**last, "inventory": True})
+                            inventory_only = True
+            if due or inventory_only:
+                refresh(root, stop, inventory_only=inventory_only)
                 delay -= time.monotonic() - now
         except Exception as exc:
             logger.warning("用量时钟失败 (%s)", type(exc).__name__)

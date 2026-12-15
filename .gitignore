@@ -24,3 +24,33 @@ build/
 
 # Local credential module
 credentials_local.py
+
+# Runner 用户数据。即使误把数据根设在仓库内，也不提交机器信息和任务记录。
+.claude/
+.cli-agent-runner/
+node-setup.json
+node-inventory.json
+nodes.json
+node-id
+remote-policy.json
+inventory.json
+settings.json
+usage-tick.json
+usage.sqlite3*
+.*.json.*.tmp
+.node-id.*.tmp
+sessions.json
+catalog.json
+jobs/
+profiles/
+dispatch/
+outbound/
+locks/
+nodes.lock
+node-id.lock
+inventory.lock
+usage-*.lock
+sessions.lock
+catalog.lock
+catalog-*.lock
+dispatch.lock

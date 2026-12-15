@@ -19,7 +19,7 @@ import agent_probes
 from agent_adapters import CLI_NAMES
 from agent_catalog import Catalog
 from agent_job_io import Redactor
-from cli_env import resolve_data_dir, DATA_DIR_ENV, directory_policy, find_bin
+from cli_env import resolve_data_dir, DATA_DIR_ENV, directory_policy, find_bin, normalized_path
 
 VERSION = 1
 REQUEST_KEY = re.compile(r"[a-zA-Z0-9_-]{1,96}")
@@ -170,17 +170,19 @@ def _memory():
 
 def hello(root, cfg, args):
     import tomllib
-    def binary(cli):
-        return find_bin(*agent_probes._EXECUTABLES.get(cli, (cli, cli.upper() + "_BIN")))
     version = tomllib.loads(Path(__file__).with_name("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     result = dict(system=platform.system(), python=platform.python_version(), version=version,
-                  hostname=socket.gethostname(), clis=[c for c in cfg["clis"] if binary(c)],
-                  git=bool(find_bin("git")), running=_running(root), max_jobs=cfg.get("max_jobs"),
+                  hostname=socket.gethostname(), git=bool(find_bin("git")),
+                  running=_running(root), max_jobs=cfg.get("max_jobs"),
                   load=list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
                   cpu_count=os.cpu_count(), memory_available=_memory())
     cli = args.get("cli")
     if not cli:
+        rows = agent_probes.inventory(cfg["clis"])
+        result.update(inventory=rows, clis=[name for name, row in rows.items() if row["installed"]])
         return result
+    # 单项预检只对指定 CLI 执行版本和登录命令，其余名称仅检查本地路径。
+    result["clis"] = [name for name in cfg["clis"] if agent_probes.cli_binary(name)]
     mode, cwd = args.get("mode") or "read", args.get("cwd")
     info = dict(cli=cli, installed=cli in result["clis"], mode=mode, cwd=cwd, ready=None, auth="unknown")
     result["preflight"] = info
@@ -192,19 +194,18 @@ def hello(root, cfg, args):
             req = jobs.resolve_request(cli, "检查", cwd, mode)
             if mode != "write":
                 io._git_toplevel(req.cwd)
-        agent_probes.require_supported_version(cli)
-        info["version"] = agent_probes.cli_version(cli)
-        if cli == "codex":
-            proc = subprocess.run([binary(cli), "login", "status"], capture_output=True,
-                                  stdin=subprocess.DEVNULL, timeout=5)
-            info["auth"] = "logged_in" if not proc.returncode else "unavailable"
-            if proc.returncode:
-                raise ValueError("无法确认 Codex 的登录状态")
+        info.update(agent_probes.inventory([cli])[cli])
+        if info["runnable"] is False:
+            raise ValueError("CLI 版本命令执行失败")
+        if info["supported"] is False:
+            raise ValueError("CLI 版本不受当前适配器支持")
+        if info["auth"] == "unavailable":
+            raise ValueError("所选 CLI 尚未登录")
         import agent_usage
         agent_usage.check_policy(root, cli, mode)
         if cfg.get("max_jobs") and result["running"] >= cfg["max_jobs"]:
             raise ValueError("远端并发数已满")
-        if info["auth"] == "logged_in" and cwd:
+        if info["runnable"] and info["auth"] == "logged_in" and cwd:
             info["ready"] = True
     except (ValueError, subprocess.TimeoutExpired, OSError) as exc:
         info.update(ready=False, reason=str(exc) if isinstance(exc, ValueError) else "检查 CLI 超时或失败")
@@ -266,6 +267,8 @@ def handle(root, action, args):
 def main():
     root = resolve_data_dir()
     os.environ[DATA_DIR_ENV] = str(root)
+    # 非交互 SSH 经常省略用户安装目录。Git、CLI 及其解释器沿用同一条绝对路径列表。
+    os.environ["PATH"] = normalized_path()
     node_id = None
     try:
         raw = sys.stdin.buffer.read(MAX_REQUEST + 1)
