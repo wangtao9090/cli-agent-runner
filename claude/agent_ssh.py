@@ -77,6 +77,9 @@ def _invoke(config, request, timeout):
 
 def _exchange(root, config, action, data, timeout):
     request = {"version": 1, "expected_node_id": config["node_id"], "action": action, "payload": data}
+    if action == "usage" and "_scope_nonce" in data:
+        # 旧执行端忽略信封扩展，仍能原样处理查询参数。
+        request["scope_nonce"] = data.pop("_scope_nonce")
     message = (json.dumps(request, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
     if len(message) > _MAX_REQUEST:
         raise ValueError("SSH 请求超过大小限制")

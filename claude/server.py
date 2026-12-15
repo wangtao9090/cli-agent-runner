@@ -8,8 +8,10 @@ import json
 import logging
 import os
 import threading
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from pathlib import Path
 from typing import Any
 
 from mcp import types
@@ -26,7 +28,8 @@ from agent_adapters import ACCOUNT_UNTESTED
 from agent_catalog import Catalog
 from cli_env import DATA_DIR_ENV, DIRECTORY_FLAG, directory_policy, enable_directory_mode
 
-app = Server("cli-agent-runner")
+PROJECT = tomllib.loads(Path(__file__).with_name("pyproject.toml").read_text(encoding="utf-8"))["project"]
+app = Server(PROJECT["name"], version=PROJECT["version"])
 catalog = Catalog()
 logger = logging.getLogger(__name__)
 
@@ -198,8 +201,10 @@ async def list_tools() -> list[types.Tool]:
         )
 
     tools.extend([
-        management_tool("agent_usage", "查看任务消耗、账户剩余额度和预算。每 60 秒更新。node=all 查询全部启用节点。"
-                        "refresh=true 立即刷新。未知不代表零。时间含 since 不含 until。", {
+        management_tool("agent_usage", "查询任务用量、账号额度和预算。每 60 秒刷新，refresh=true 立即刷新。"
+                        "node=all 查询全部启用节点，按 quota_ref 从 accounts 读取共享额度，避免重复计算。"
+                        "Antigravity 按模型组展示。CodeBuddy 的 session_costs 为会话累计，不能叠加到任务用量。"
+                        "未知不代表零。时间含 since 不含 until。", {
             "refresh": boolean, "model": string, "session": string, "job": string,
             "since": timestamp, "until": timestamp, "profile": profile,
         }, destructive=False),

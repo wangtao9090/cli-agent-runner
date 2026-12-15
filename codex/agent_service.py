@@ -130,35 +130,63 @@ def remote_job(root, node, args):
 def usage(root, params):
     import agent_usage
     node, args = route(params)
-    if node != "all":
-        if node == "local":
+    args.pop("_scope_nonce", None)
+
+    def query(name):
+        if name == "local":
             return agent_usage.report(root, **args)
-        return agent_ssh.call(root, node, "usage", args, 60)
+        return agent_ssh.call(root, name, "usage", args, 60)
+
+    if node != "all":
+        return query(node)
     if args.get("job") or args.get("session"):
         raise ValueError("按任务或会话过滤时请指定所属节点")
+    args["_scope_nonce"] = uuid.uuid4().hex
+
     def fetch(name):
         try:
-            return name, usage(root, {**args, "node": name})
+            return name, query(name)
         except Exception as exc:
             return name, {"error": str(exc) if isinstance(exc, ValueError) else type(exc).__name__}
     with ThreadPoolExecutor(max_workers=5) as pool:
         reports = dict(pool.map(fetch, ["local", *agent_nodes.enabled(root)]))
+    return _group_accounts(reports)
+
+
+def _group_accounts(reports):
     # 同组优先展示有效快照，再按时间选取最新一份。各节点的任务计数保持独立。
     def priority(quota):
         return (quota.get("status") in ("ok", "warning", "critical", "exhausted"),
                 quota.get("observed_at") or 0)
 
-    groups = {}
+    candidates = {}
     for name, report in reports.items():
         for entry in report.get("entries", []):
-            if not entry.get("account_group"):
+            match = entry.pop("_scope_match", None)
+            manual = entry.get("account_group")
+            if manual:
+                key = (entry["cli"], "manual", manual)
+            elif (entry.get("cli") == "codex" and isinstance(match, str) and re.fullmatch("[0-9a-f]{64}", match)
+                  and priority(entry.get("quota") or {})[0]):
+                key = (entry["cli"], "identity", match)
+            else:
                 continue
-            key = entry["cli"] + "/" + entry["account_group"]
-            quota = entry.pop("quota", None) or {}
+            candidates.setdefault(key, []).append((name, entry))
+
+    groups = {}
+    for (cli, method, label), members in candidates.items():
+        if method == "identity":
+            if len({node for node, _ in members}) < 2:
+                continue
+            # 编号仅在本次响应内有效。冒号不在手动别名字符集中。
+            label = f"auto:{len(groups) + 1}"
+        key = f"{cli}/{label}"
+        source, best = max(members, key=lambda member: priority(member[1].get("quota") or {}))
+        groups[key] = {"node": source, "quota": best.get("quota") or {},
+                       "nodes": [n for n, _ in members], "grouped_by": method}
+        for _, entry in members:
+            entry.pop("quota", None)
             entry["quota_ref"] = key
-            previous = groups.get(key, {})
-            if not previous or priority(quota) > priority(previous["quota"]):
-                groups[key] = {"node": name, "quota": quota}
     return {"nodes": reports, "accounts": groups}
 
 

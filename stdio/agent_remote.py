@@ -282,6 +282,8 @@ def main():
             message.get("action") == "hello" and message.get("expected_node_id") is None
         ):
             raise ValueError("执行节点身份不符")
+        if message.get("action") == "usage" and "scope_nonce" in message:
+            message["payload"]["_scope_nonce"] = message["scope_nonce"]
         result = handle(root, message.get("action"), message["payload"])
         response = dict(ok=True, result=result)
     except Exception as exc:

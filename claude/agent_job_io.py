@@ -33,7 +33,7 @@ _PROXY = re.compile(r"(://)[^/\s@]+:[^/\s@]+@")
 # 仅在明确的用量对象内保留原生 CLI 用到的非负整数计数。
 _USAGE_CONTAINERS = {"usage", "modelusage", "usagemetadata"}
 _TOKEN_COUNTS = {
-    "cachereadtokens", "cachewritetokens",
+    "cachereadtokens", "cachewritetokens", "cachedreadtokens", "cachedwritetokens", "thoughttokens",
     "cachewriteinputtokens", "reasoningoutputtokens", "inputtokens", "outputtokens", "totaltokens", "cachedtokens", "cachedinputtokens",
     "cachecreationinputtokens", "cachereadinputtokens", "prompttokens", "completiontokens",
     "reasoningtokens", "thinkingtokens", "prompttokencount", "candidatestokencount",
