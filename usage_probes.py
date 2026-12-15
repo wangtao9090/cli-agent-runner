@@ -1,6 +1,7 @@
 """零推理的原生额度查询。只返回已验证的数值与时间，不持久化原始应答。"""
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import math
@@ -11,13 +12,13 @@ import threading
 import tempfile
 from datetime import datetime, timezone
 
-from agent_probes import ProbeError, _Commands
-from cli_env import find_bin
+from agent_probes import ProbeError, _Commands, cli_binary
 
 SOURCES = {
     "codex": "Codex account/rateLimits/read",
     "claude": "Claude Code get_usage",
     "copilot": "Copilot account.getQuota",
+    "antigravity": "Antigravity agy usage --json",
     "deepseek": "DeepSeek /user/balance",
 }
 
@@ -141,6 +142,34 @@ def _copilot(data):
     return _quota(windows, blocked)
 
 
+def _antigravity(data):
+    command = _dict(data.get("command"))
+    groups = _dict(command.get("data")).get("groups")
+    if (data.get("status") != "SUCCESS" or command.get("name") != "usage"
+            or data.get("num_turns", 0) != 0 or not isinstance(groups, list)):
+        raise ProbeError("Antigravity 未返回分组额度")
+    windows = []
+    for group in groups:
+        label = _dict(group).get("name")
+        buckets = _dict(group).get("buckets")
+        if not isinstance(buckets, list):
+            continue
+        for item in buckets:
+            item = _dict(item)
+            ident = item.get("id")
+            fraction = number(item.get("remaining_fraction"))
+            if (not isinstance(ident, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", ident)
+                    or fraction is None or fraction > 1):
+                continue
+            minutes = {"5h": 300, "weekly": 10080}.get(str(item.get("window")))
+            win = _window(ident, 100 * (1 - fraction), item.get("reset_time"), window_minutes=minutes)
+            if isinstance(label, str) and re.fullmatch(r"[a-zA-Z0-9 .+()/-]{1,64}", label):
+                win["group"] = label
+            windows.append(win)
+    # 额度按模型组独立结算，单组归零不能据此拒绝整个 CLI 的任务。
+    return _quota(windows)
+
+
 def _deepseek(data):
     balances = {}
     for item in data.get("balance_infos", []):
@@ -187,12 +216,50 @@ def _rpc_result(event, msg):
 
 
 def _read_codex(cmd):
-    messages = [
-        {"method": "initialize", "id": 1,
-         "params": {"clientInfo": {"name": "cli-agent-runner", "version": "1.0"}}},
-        {"method": "account/rateLimits/read", "id": 2},
-    ]
-    return _codex(cmd.exchange(["app-server", "--stdio"], messages, _rpc_result))
+    quota = None
+    workspace = None
+
+    def messages():
+        yield {"method": "initialize", "id": 1,
+               "params": {"clientInfo": {"name": "cli-agent-runner", "version": "1.0"}}}
+        yield {"method": "account/rateLimits/read", "id": 2}
+        if workspace:
+            yield {"method": "account/read", "id": 3, "params": {"refreshToken": False}}
+
+    def read(event, msg):
+        nonlocal quota, workspace
+        result = _rpc_result(event, msg)
+        if result is None:
+            return None
+        if msg["id"] == 2:
+            quota = _codex(result)
+            workspace = result.get("accountId")
+        elif msg["id"] == 3:
+            routing = _dict(result.get("workspaceRouting"))
+            user = result.get("userId")
+            origin = routing.get("backendOrigin")
+            if (_dict(result.get("account")).get("type") == "chatgpt"
+                    and workspace == routing.get("chatgptAccountId")
+                    and all(isinstance(x, str) and x.strip() for x in (user, workspace, origin))):
+                # 同一工作区内也可能有不同用户。只保存三者组合后的摘要。
+                scope = json.dumps(["codex", origin, workspace, user], separators=(",", ":"))
+                quota["_scope"] = hashlib.sha256(scope.encode()).hexdigest()
+        return result
+
+    try:
+        cmd.exchange(["app-server", "--stdio"], messages(), read)
+    except (OSError, ValueError, RecursionError):
+        # 旧 CLI 可能不提供身份查询，已成功读取的额度仍然有效。
+        if quota is None:
+            raise
+    return quota
+
+
+def _read_antigravity(cmd):
+    # 先确认原生子命令存在，避免旧版本把 usage 解释为提示词。
+    if not re.search(r"(?m)^\s*usage\s+", cmd.run("--help")):
+        raise ProbeError("当前 Antigravity 版本未提供 usage 命令")
+    return _antigravity(_dict(json.loads(cmd.run("usage", "--json"))))
 
 
 def _read_claude(cmd):
@@ -280,12 +347,12 @@ def _read_deepseek(timeout):
 def enabled(cli, manual=False):
     if cli not in SOURCES or os.environ.get("CLI_AGENT_RUNNER_USAGE_PROBES") == "0":
         return False
-    override = "DSH_BIN" if cli == "deepseek" else cli.upper() + "_BIN"
+    override = {"deepseek": "DSH_BIN", "antigravity": "AGY_BIN"}.get(cli, cli.upper() + "_BIN")
     if not manual and os.environ.get(override) and os.environ.get("CLI_AGENT_RUNNER_USAGE_PROBES") != "1":
         return False
     if cli == "deepseek":
         return bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
-    return bool(find_bin(cli, override))
+    return bool(cli_binary(cli))
 
 
 def probe(cli, *, timeout=18, stop=None):
@@ -295,7 +362,8 @@ def probe(cli, *, timeout=18, stop=None):
         else:
             with tempfile.TemporaryDirectory(prefix="cli-agent-runner-quota-") as cwd:
                 cmd = _Commands(cli, cwd, timeout, stop)
-                result = {"codex": _read_codex, "claude": _read_claude, "copilot": _read_copilot}[cli](cmd)
+                result = {"codex": _read_codex, "claude": _read_claude, "copilot": _read_copilot,
+                          "antigravity": _read_antigravity}[cli](cmd)
         return {**result, "source": SOURCES[cli]}
     except ProbeError:
         raise

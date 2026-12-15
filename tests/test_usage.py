@@ -51,6 +51,88 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(self.entry(session="other")["usage"]["jobs"], 0)
         self.assertNotIn(b"session-A", (self.root / store.DB_NAME).read_bytes())
 
+    def test_doubao_native_counts_and_missing_quota(self):
+        from agent_job_io import Redactor
+        counts = {"inputTokens": 13, "outputTokens": 10, "totalTokens": 23,
+                  "cachedReadTokens": 6, "cachedWriteTokens": 4, "thoughtTokens": 3,
+                  "accessToken": "PRIVATE"}
+        for index, payload in enumerate(({"usage": counts}, {"result": {"usage": counts}})):
+            raw = json.dumps({"type": "result", **payload}).encode()
+            event = Redactor({}).line(raw)
+            self.assertNotIn("PRIVATE", event)
+            self.record("doubao", job=str(index), events=[json.loads(event)])
+        self.record("doubao", job="no-counts", events=[{"type": "result", "result": {"content": "23"}}])
+        report = self.entry("doubao")
+        self.assertEqual(report["quota"]["status"], "unsupported")
+        self.assertIn("豆包", report["quota"]["reason"])
+        self.assertEqual(report["usage"]["unknown_attempts"], 1)
+        metrics = report["usage"]["metrics"]
+        self.assertEqual((metrics["tokens"], metrics["cache_read_tokens"], metrics["cache_write_tokens"],
+                          metrics["reasoning_tokens"]), (46, 12, 8, 6))
+
+    def test_codebuddy_session_snapshots_stay_out_of_attempts_and_budgets(self):
+        from agent_job_io import Redactor
+        def result(session, credits, count):
+            cost = {"version": 1, "scope": "session", "sessionId": session, "members": [{"credits": 1000}],
+                    "total": {"hasCredits": credits is not None, "credits": credits or 0,
+                              "usage": {"inputTokens": count, "outputTokens": 1,
+                                        "cacheReadTokens": 2, "cacheWriteTokens": 3}}}
+            raw = json.dumps({"type": "result", "session_id": session,
+                              "_meta": {"codebuddy.ai/sessionCost": cost}}).encode()
+            return json.loads(Redactor({}).line(raw))
+        first = result("PRIVATE-A", .2, 10)
+        later = result("PRIVATE-A", .75, 30)
+        # 故意逆序入账，不能把续聊或重复回填的会话累计成本再次计入。
+        for job, stamp, event in (("2", 200, later), ("1", 100, first), ("1", 100, first),
+                                  ("3", 300, result("PRIVATE-B", None, 15))):
+            self.record("codebuddy", job=job, created_at=stamp, events=[event], usage={"total_tokens": 3})
+        item = self.entry("codebuddy")
+        self.assertIn("CodeBuddy", item["quota"]["reason"])
+        usage = item["usage"]
+        self.assertEqual(usage["metrics"]["tokens"], 9)
+        self.assertIsNone(usage["metrics"]["ai_credits"])
+        costs = usage["session_costs"]
+        self.assertEqual((costs["sessions"], costs["metrics"]["credits"], costs["metrics"]["tokens"]), (2, .75, 57))
+        self.assertEqual(costs["observed_sessions"]["credits"], 1)
+        for filters, expected in [({"session": "PRIVATE-A"}, 36), ({"job": "1"}, 16), ({"until": 200}, 16)]:
+            self.assertEqual(self.entry("codebuddy", **filters)["usage"]["session_costs"]["metrics"]["tokens"], expected)
+        self.assertNotIn("session_costs", self.entry("codebuddy", model="some-model")["usage"])
+        self.assertNotIn(b"PRIVATE", (self.root / store.DB_NAME).read_bytes())
+        self.record("codebuddy", job="conflict", session="different", events=[later])
+        self.assertEqual(self.entry("codebuddy", job="conflict")["usage"]["session_costs"]["sessions"], 0)
+        self.record("codebuddy", job="current", events=[later], created_at=325)
+        with patch.object(time, "time", return_value=350):
+            budget = api.manage(self.root, "codebuddy", action="set_budget", metric="tokens", limit=10)["budget"]
+            self.assertEqual(budget["used"], 9)
+            self.assertEqual(budget["unknown_attempts"], 1)
+
+    def test_codebuddy_existing_attempt_recovers_session_once_without_recharging_history(self):
+        name = "ag-20260101-000000-123abc"
+        directory = self.root / "jobs" / name
+        attempt = directory / "attempt-1"
+        attempt.mkdir(parents=True)
+        job = dict(id=name, cli="codebuddy", session="resume")
+        cost = {"version": 1, "scope": "session", "sessionId": "resume",
+                "total": {"hasCredits": True, "credits": 8}}
+        event = {"type": "result", "session_id": "resume", "total_cost_usd": 0,
+                 "usage": {"input_tokens": 500, "output_tokens": 15, "cache_read_input_tokens": 90},
+                 "modelUsage": {"one": {"inputTokens": 5, "outputTokens": 2, "cacheReadInputTokens": 3}},
+                 "_meta": {"codebuddy.ai/sessionCost": cost}}
+        (directory / "job.json").write_text(json.dumps(job))
+        (directory / "result.json").write_text(json.dumps({"usage": event["usage"]}))
+        (attempt / "events.jsonl").write_text(json.dumps(event))
+        api.record_attempt(self.root, job, 1, attempt, event["usage"])
+        with store.connect(self.root) as db:
+            # 模拟升级前已入账但缺少会话快照的记录。
+            db.execute("DELETE FROM codebuddy_costs")
+        usage = self.entry("codebuddy")["usage"]
+        self.assertEqual((usage["attempts"], usage["metrics"]["tokens"], usage["metrics"]["cache_read_tokens"]),
+                         (1, 7, 3))
+        self.assertIsNone(usage["metrics"]["cost_usd"])
+        self.assertEqual(usage["session_costs"]["metrics"], {"credits": 8})
+        with patch.object(store, "_extract", side_effect=AssertionError):
+            self.assertEqual(self.entry("codebuddy")["usage"], usage)
+
     def test_native_counts_survive_log_redaction(self):
         from agent_job_io import Redactor
         cases = [

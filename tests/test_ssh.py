@@ -36,6 +36,14 @@ class SSHTests(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in (self.fake.parent / "calls.jsonl").read_text().splitlines()]
 
+    def test_usage_match_extension_keeps_legacy_payload(self):
+        helpers.set_behavior(self.fake, sequence=[reply(), reply(entries=[])])
+        self.call("usage", cli="codex", refresh=True, _scope_nonce="a"*32)
+        hello, usage = [json.loads(c["stdin"]) for c in self.calls()]
+        self.assertNotIn("scope_nonce", hello)
+        self.assertEqual(usage["scope_nonce"], "a"*32)
+        self.assertEqual(usage["payload"], {"cli": "codex", "refresh": True})
+
     def test_check_and_refresh_cache(self):
         preflight = {"cli": "codex", "cwd": "/project", "mode": "read", "ready": None}
         helpers.set_behavior(self.fake, **reply(system="Darwin", clis=["codex"], running=1, secret="api",

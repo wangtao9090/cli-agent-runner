@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from helpers import REPO_ROOT
 import agent_usage as api
@@ -59,6 +59,71 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual(result["stale_reason"], "reset_passed")
         self.assertEqual(api.check_policy(self.root, "codex", "read"), [])
 
+    def test_copilot_reset_marker_and_real_expiry(self):
+        def reply(reset, remaining):
+            return dict(probes._copilot({"quotaSnapshots": {"premium_interactions": {
+                "remainingPercentage": remaining, "entitlementRequests": 500, "usedRequests": 450,
+                "resetDate": reset, "usageAllowedWithExhaustedQuota": False,
+                "overageAllowedWithExhaustedQuota": False}}}), source=probes.SOURCES["copilot"])
+
+        with patch.object(probes, "enabled", return_value=True), patch.object(probes, "probe") as provider:
+            provider.return_value = reply(998, 10)
+            with patch.object(time, "time", return_value=1000):
+                result = self.query("copilot", refresh=True)
+                self.assertEqual(result["status"], "warning")
+                window, = result["windows"]
+                self.assertEqual(window["reset_status"], "unreliable")
+                self.assertIsNone(window["resets_at"])
+                self.assertEqual(window["remaining_percent"], 10)
+            with patch.object(time, "time", return_value=1061):
+                result = self.query("copilot")
+                self.assertEqual(result["stale_reason"], "expired")
+                self.assertNotIn("windows", result)
+                provider.return_value = reply(1061, 0)
+                self.assertEqual(self.query("copilot", refresh=True)["status"], "critical")
+                self.assertTrue(api.check_policy(self.root, "copilot", "read"))
+            with patch.object(time, "time", return_value=1062):
+                provider.return_value = reply(1065, 0)
+                self.assertEqual(self.query("copilot", refresh=True)["status"], "exhausted")
+            with patch.object(time, "time", return_value=1065):
+                self.assertEqual(self.query("copilot")["stale_reason"], "reset_passed")
+                self.assertFalse(api.check_policy(self.root, "copilot", "read"))
+
+    def test_antigravity_scopes_validation_and_zero_inference(self):
+        data = {"status": "SUCCESS", "response": "PRIVATE", "num_turns": 0, "command": {
+            "name": "usage", "data": {"groups": [
+                {"name": "First models", "description": "PRIVATE", "buckets": [
+                    {"id": "one-weekly", "window": "weekly", "remaining_fraction": .456,
+                     "reset_time": "2026-01-01T00:00:00Z"},
+                    {"id": "one-5h", "window": "5h", "remaining_fraction": 0}]},
+                {"name": "Other models", "buckets": [{"id": "two-5h", "window": "5h", "remaining_fraction": 1},
+                    {"id": "invalid", "remaining_fraction": True}, {"id": "invalid", "remaining_fraction": 1.1}]}
+            ]}}}
+        replies = ["  usage    Show account quota usage", json.dumps(data)]
+        with (patch.dict(os.environ, AGY_BIN=sys.executable, CLI_AGENT_RUNNER_USAGE_PROBES=""),
+              patch.object(probes._Commands, "run", side_effect=replies) as run):
+            self.assertFalse(probes.enabled("antigravity"))
+            self.assertTrue(probes.enabled("antigravity", manual=True))
+            with patch.object(time, "time", return_value=1000):
+                result = self.query("antigravity", refresh=True)
+                self.assertEqual(result["status"], "critical", result)
+                self.assertTrue(api.check_policy(self.root, "antigravity", "read"))
+            self.assertEqual(run.call_args_list, [call("--help"), call("usage", "--json")])
+            windows = result["windows"]
+            self.assertEqual([w["remaining_percent"] for w in windows], [45.6, 0, 100])
+            self.assertEqual([w["window_minutes"] for w in windows], [10080, 300, 300])
+            self.assertEqual(windows[0]["resets_at"], 1767225600)
+            self.assertEqual(windows[2]["group"], "Other models")
+            self.assertNotIn("PRIVATE", json.dumps(result))
+            self.assertFalse(result["exhausted"])
+        for invalid in (dict(data, status="ERROR"), dict(data, num_turns=1), {"status": "SUCCESS"}):
+            with self.assertRaises(probes.ProbeError):
+                probes._antigravity(invalid)
+        with patch.object(probes._Commands, "run", return_value="models  Show models") as run:
+            with self.assertRaises(probes.ProbeError):
+                probes.probe("antigravity")
+            run.assert_called_once_with("--help")
+
     def test_auto_interval_and_remote_scope(self):
         with patch.object(probes, "enabled", return_value=True), patch.object(probes, "probe", return_value=sample(90)) as provider:
             for second, expected in ((200.1, 1), (250, 1), (260.09, 2)):
@@ -70,6 +135,47 @@ class QuotaTests(unittest.TestCase):
             self.assertEqual(len(api.report(self.root, enabled_clis=["codex"])["entries"]), 1)
             with self.assertRaises(ValueError):
                 api.report(self.root, "claude", enabled_clis=["codex"])
+
+    def test_codex_scope_binds_user_and_workspace_and_never_returns_identity(self):
+        def snapshot(user="PRIVATE-user", workspace="PRIVATE-group", primary="PRIVATE-group",
+                     origin="https://example.invalid", fail=False):
+            cmd = Mock()
+            def exchange(args, messages, read):
+                self.assertEqual(args, ["app-server", "--stdio"])
+                replies = [{"ok": True}, {"rateLimits": {"primary": {"usedPercent": 2}}, "accountId": primary},
+                           {"account": {"type": "chatgpt", "email": "PRIVATE@example.invalid"}, "userId": user,
+                            "workspaceRouting": {"chatgptAccountId": workspace, "backendOrigin": origin}}]
+                for m in messages:
+                    self.assertIn(m["method"], ("initialize", "account/rateLimits/read", "account/read"))
+                    if m["method"] == "account/read":
+                        self.assertIs(m["params"]["refreshToken"], False)
+                        if fail:
+                            raise probes.ProbeError("不支持获取账号信息")
+                    read({"id": m["id"], "result": replies[m["id"] - 1]}, m)
+            cmd.exchange.side_effect = exchange
+            return probes._read_codex(cmd)
+        quota = snapshot()
+        self.assertEqual(quota["_scope"], snapshot()["_scope"])
+        for other in [snapshot(user="different"), snapshot(origin="other"), snapshot(workspace="w", primary="w")]:
+            self.assertNotEqual(quota["_scope"], other["_scope"])
+        for other in [snapshot(user=""), snapshot(workspace="different"), snapshot(fail=True), snapshot(primary=None)]:
+            self.assertNotIn("_scope", other)
+            self.assertEqual(other["windows"][0]["remaining_percent"], 98)
+        with patch.object(probes, "enabled", return_value=True), patch.object(probes, "probe", return_value=quota):
+            self.query(refresh=True)
+        def entry(**kwargs):
+            return api.report(self.root, "codex", **kwargs)["entries"][0]
+        self.assertNotIn("_scope", json.dumps(entry()))
+        first = entry(_scope_nonce="a"*32)["_scope_match"]
+        self.assertNotEqual(first, entry(_scope_nonce="b"*32)["_scope_match"])
+        self.assertNotIn(b"PRIVATE", (self.root / "usage.sqlite3").read_bytes())
+        with patch.object(time, "time", return_value=time.time()+61):
+            self.assertNotIn("_scope", json.dumps(entry(_scope_nonce="a"*32)))
+        # 不能把上次探测的身份套在后来的无身份任务事件上。
+        event = {"method": "account/rateLimits/updated", "params": {"rateLimits": {"primary": {"usedPercent": 8}}}}
+        (self.root / "events.jsonl").write_text(json.dumps(event))
+        api.record_attempt(self.root, {"cli": "codex", "id": "job"}, 1, self.root, None)
+        self.assertNotIn("_scope_match", entry(_scope_nonce="a"*32))
 
     def test_manual_refresh_does_not_suppress_scheduled_tick(self):
         with patch.object(probes, "enabled", return_value=True), patch.object(probes, "probe", return_value=sample(20)) as p:

@@ -198,8 +198,10 @@ async def list_tools() -> list[types.Tool]:
         )
 
     tools.extend([
-        management_tool("agent_usage", "查看任务消耗、账户剩余额度和预算。每 60 秒更新。node=all 查询全部启用节点。"
-                        "refresh=true 立即刷新。未知不代表零。时间含 since 不含 until。", {
+        management_tool("agent_usage", "查询任务用量、账号额度和预算。每 60 秒刷新，refresh=true 立即刷新。"
+                        "node=all 查询全部启用节点，按 quota_ref 从 accounts 读取共享额度，避免重复计算。"
+                        "Antigravity 按模型组展示。CodeBuddy 的 session_costs 为会话累计，不能叠加到任务用量。"
+                        "未知不代表零。时间含 since 不含 until。", {
             "refresh": boolean, "model": string, "session": string, "job": string,
             "since": timestamp, "until": timestamp, "profile": profile,
         }, destructive=False),

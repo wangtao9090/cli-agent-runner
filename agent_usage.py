@@ -1,6 +1,7 @@
 """普通版 CLI 用量、账号额度快照和本机派发策略。统计与原生账号查询互不推导。"""
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -71,6 +72,12 @@ def _refresh_one(root, cli, manual, stop):
                            (cli, started, "额度刷新失败，请检查网络、原生 CLI 版本或登录状态"))
             else:
                 now = time.time()
+                value = dict(value)
+                scope = value.pop("_scope", None)
+                # 摘要单独保存，避免旧客户端把它随额度或 last_known 直接返回。
+                db.execute("DELETE FROM quota_scopes WHERE cli=?", (cli,))
+                if scope:
+                    db.execute("INSERT INTO quota_scopes VALUES (?,?,?)", (cli, now, scope))
                 db.execute("""INSERT INTO quotas VALUES (?,?,?,?,NULL)
                               ON CONFLICT(cli) DO UPDATE SET observed=excluded.observed,
                               attempted=excluded.attempted,value=excluded.value,error=NULL""",
@@ -104,9 +111,16 @@ def _quota(db, cli, now):
     valid = observed is not None and 0 <= now - observed < REFRESH_SEC and not error
     windows = value.get("windows", [])
     for window in windows:
-        if window.get("resets_at") is not None and now >= window["resets_at"]:
+        reset = window.get("resets_at")
+        if (cli == "copilot" and value.get("source") == probes.SOURCES[cli]
+                and reset is not None and observed is not None and reset <= observed):
+            # 部分版本把响应生成时间填入 resetDate。仅保留此次实测的余量，不预测重置或硬拦截。
+            window.update(resets_at=None, reset_status="unreliable")
+            if window["name"] == "premium_interactions":
+                value["exhausted"] = False
+        elif reset is not None and now >= reset:
             window["stale"] = True
-            if window["used_percent"] >= 100:
+            if window["used_percent"] >= 100 and cli != "antigravity":
                 valid = False
     if windows and all(w.get("stale") for w in windows):
         valid = False
@@ -129,6 +143,11 @@ def _quota(db, cli, now):
                                  "expired" if observed is None or not 0 <= now - observed < REFRESH_SEC else
                                  "reset_passed")
         quota["last_known"] = value
+    elif status == "unsupported":
+        quota["reason"] = {
+            "doubao": "尚未接入豆包的独立账号额度查询，仅统计任务回执中的用量。未上报的计数保留为空。",
+            "codebuddy": "尚未接入 CodeBuddy 的独立账号额度查询。未按模型筛选时可查看 usage.session_costs。",
+        }.get(cli, "尚未接入独立账号额度查询，仅统计 CLI 上报的任务用量。")
     return quota
 
 
@@ -237,7 +256,7 @@ def _groups():
 
 
 def report(root: Path, cli=None, refresh=False, *, model=None, job=None, session=None,
-           since=None, until=None, profile=None, enabled_clis=CLI_NAMES):
+           since=None, until=None, profile=None, enabled_clis=CLI_NAMES, _scope_nonce=None):
     _validate(cli, profile)
     if ((since is not None and probes.timestamp(since) is None)
             or (until is not None and probes.timestamp(until) is None)):
@@ -261,4 +280,14 @@ def report(root: Path, cli=None, refresh=False, *, model=None, job=None, session
                                       since=since, until=until), "policies": _policies(db, c, profile, now)}
             for c in clis
         ]
+        if isinstance(_scope_nonce, str) and re.fullmatch("[a-f0-9]{32}", _scope_nonce):
+            for entry in entries:
+                if (entry["cli"] != "codex" or entry["account_group"]
+                        or entry["quota"]["status"] not in ("ok", "warning", "critical", "exhausted")):
+                    continue
+                row = db.execute("SELECT digest FROM quota_scopes WHERE cli=? AND observed=?",
+                                 (entry["cli"], entry["quota"]["observed_at"])).fetchone()
+                if row:
+                    # 仅供发起节点在本次查询中比较，不能跨请求跟踪同一个账号。
+                    entry["_scope_match"] = hmac.digest(row["digest"].encode(), _scope_nonce.encode(), "sha256").hex()
     return {"entries": entries, "since": since, "until": until, "profile": profile}

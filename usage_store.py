@@ -26,7 +26,11 @@ CREATE TABLE IF NOT EXISTS attempts(
     model TEXT, session TEXT, metrics TEXT, models TEXT, PRIMARY KEY(cli,profile,job,attempt)
 );
 CREATE INDEX IF NOT EXISTS attempts_by_time ON attempts(cli,started);
+CREATE TABLE IF NOT EXISTS codebuddy_costs(
+    job TEXT, attempt INTEGER, metrics TEXT NOT NULL, PRIMARY KEY(job,attempt)
+);
 CREATE TABLE IF NOT EXISTS quotas(cli TEXT PRIMARY KEY, observed REAL, attempted REAL, value TEXT, error TEXT);
+CREATE TABLE IF NOT EXISTS quota_scopes(cli TEXT PRIMARY KEY, observed REAL NOT NULL, digest TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS refresh_clock(cli TEXT PRIMARY KEY, due REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS policies(cli TEXT, profile TEXT, paused INTEGER, budget TEXT, PRIMARY KEY(cli,profile));
 """
@@ -86,11 +90,11 @@ def _metrics(cli, raw):
     counts = {
         "input_tokens": _number(data, "inputtokens", "prompttokens", "prompttokencount", "input"),
         "output_tokens": _number(data, "outputtokens", "completiontokens", "candidatestokencount", "output"),
-        "cache_read_tokens": _number(data, "cachedinputtokens", "cachedtokens", "cachereadinputtokens",
+        "cache_read_tokens": _number(data, "cachedinputtokens", "cachedtokens", "cachereadinputtokens", "cachedreadtokens",
                                      "cachedcontenttokencount", "cacheread", "cachereadtokens"),
-        "cache_write_tokens": _number(data, "cachecreationinputtokens", "cachewriteinputtokens",
+        "cache_write_tokens": _number(data, "cachecreationinputtokens", "cachewriteinputtokens", "cachedwritetokens",
                                       "cachewrite", "cachewritetokens"),
-        "reasoning_tokens": _number(data, "reasoningoutputtokens", "reasoningtokens", "thinkingtokens",
+        "reasoning_tokens": _number(data, "reasoningoutputtokens", "reasoningtokens", "thinkingtokens", "thoughttokens",
                                     "thoughtstokencount", "thoughttokencount", "reasoning"),
         "tokens": _number(data, "totaltokens", "totaltokencount", "total"),
         "requests": _number(data, "premiumrequests", "totalpremiumrequestcost", decimal=True),
@@ -147,11 +151,33 @@ def _limit_signal(event):
     return None
 
 
+def _codebuddy_cost(event, session):
+    """只收录已知格式的会话总计，排除成员明细、模型名和会话正文。"""
+    report = _dict(_dict(event.get("_meta")).get("codebuddy.ai/sessionCost"))
+    if (report.get("scope") != "session" or type(report.get("version")) is not int or report["version"] != 1
+            or not isinstance(session, str) or not session or session != report.get("sessionId")):
+        return {}
+    total = _dict(report.get("total"))
+    raw = _dict(total.get("usage"))
+    counts = {}
+    for source, target in (("inputTokens", "input_tokens"), ("outputTokens", "output_tokens"),
+                           ("cacheReadTokens", "cache_read_tokens"), ("cacheWriteTokens", "cache_write_tokens")):
+        if (value := _number(raw, source)) is not None:
+            counts[target] = value
+    # sessionCost v1 的四项互不重叠。少一项时，保留已知项而不推算总数。
+    if len(counts) == 4:
+        counts["tokens"] = sum(counts.values())
+    if total.get("hasCredits") is True and (credits := probes.number(total.get("credits"))) is not None:
+        counts["credits"] = credits
+    return counts
+
+
 def _extract(job, folder, usage):
     cli = job["cli"]
     model = _model(job.get("model"))
     session = job.get("session")
     models, steps, terminal, quota = {}, {}, {}, None
+    session_cost = {}
     signals = {}
     raw = _read(folder / "events.jsonl") if not folder.is_symlink() else ""
     try:
@@ -185,7 +211,12 @@ def _extract(job, folder, usage):
             model = _model(payload.get("model")) or model
             if payload.get("usage"):
                 terminal = _metrics(cli, payload["usage"])
-            if (cost := probes.number(payload.get("total_cost_usd"))) is not None:
+            elif cli == "doubao" and kind == "result":
+                terminal = _metrics(cli, _dict(payload.get("result")).get("usage"))
+            if cli == "codebuddy" and kind == "result":
+                session_cost = _codebuddy_cost(payload, session)
+            cost = probes.number(payload.get("total_cost_usd"))
+            if cost is not None and (cli != "codebuddy" or cost > 0):
                 terminal["cost_usd"] = cost
             for name, item in _dict(payload.get("modelUsage")).items():
                 if _model(name) and (counts := _metrics(cli, item)):
@@ -195,9 +226,15 @@ def _extract(job, folder, usage):
             _add(steps, counts)
     # 同一回合的摘要和明细不能重复累加。解析器可能略去了原生嵌套用量或小数费用。
     metrics = {**steps, **_metrics(cli, usage), **terminal, **signals}
+    # CodeBuddy 的 result.usage 会带历史缓存，total_cost_usd 也可能固定为 0。
+    # modelUsage 来自本次进程，优先使用它的完整明细，积分单独按会话展示。
+    if cli == "codebuddy" and models and all("tokens" in item for item in models.values()):
+        metrics = {**steps, **signals}
+        if "cost_usd" in terminal:
+            metrics["cost_usd"] = terminal["cost_usd"]
     if not model and len(models) == 1:
         model = next(iter(models))
-    return model, _session(session), metrics, models, quota
+    return model, _session(session), metrics, models, quota, session_cost
 
 
 def insert(db, job, attempt, folder, usage, *, historical=False):
@@ -205,14 +242,19 @@ def insert(db, job, attempt, folder, usage, *, historical=False):
     if cli not in CLI_NAMES or job.get("profile") == "directory":
         return
     profile = profile_for(cli, job.get("mode"))
-    model, session, metrics, models, quota = _extract(job, folder, usage)
+    model, session, metrics, models, quota, session_cost = _extract(job, folder, usage)
     started = probes.timestamp(job.get("created_at"))
     added = db.execute("INSERT OR IGNORE INTO attempts VALUES (?,?,?,?,?,?,?,?,?)",
                        (cli, profile, job["id"], attempt, started if started is not None else time.time(),
                         model, session, json.dumps(metrics), json.dumps(models)))
+    if cli == "codebuddy" and (added.rowcount or historical):
+        # 空记录也记为已检查。升级时可补录已在账本中的旧会话，后续查询无需重复读日志。
+        db.execute("INSERT OR IGNORE INTO codebuddy_costs VALUES (?,?,?)",
+                   (job["id"], attempt, json.dumps(session_cost)))
     if added.rowcount and not historical and quota:
         now = time.time()
         quota["source"] = cli + " CLI event"
+        db.execute("DELETE FROM quota_scopes WHERE cli=?", (cli,))
         db.execute("""INSERT INTO quotas VALUES (?,?,NULL,?,NULL)
                       ON CONFLICT(cli) DO UPDATE SET observed=excluded.observed,value=excluded.value,error=NULL""",
                    (cli, now, json.dumps(quota)))
@@ -230,7 +272,10 @@ def backfill(root, db):
     if not jobs.is_dir() or jobs.is_symlink():
         return
     existing = defaultdict(set)
-    for row in db.execute("SELECT job,attempt FROM attempts"):
+    for row in db.execute("""SELECT job,attempt FROM attempts
+                             WHERE cli!='codebuddy' OR EXISTS (
+                                 SELECT 1 FROM codebuddy_costs AS c
+                                 WHERE c.job=attempts.job AND c.attempt=attempts.attempt)"""):
         existing[row["job"]].add(row["attempt"])
     for folder in jobs.iterdir():
         if not _JOB.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
@@ -255,6 +300,23 @@ def backfill(root, db):
                    historical=True)
         # 大量历史记录导入时允许其他进程正常完成任务。
         db.commit()
+
+
+def _session_costs(db, where, params):
+    # 每个会话只选查询范围内最后一份有效快照。续聊、重试和历史回填均不可叠加。
+    rows = db.execute("""SELECT session, codebuddy_costs.metrics FROM attempts
+                         JOIN codebuddy_costs USING(job,attempt)
+                         WHERE session IS NOT NULL AND codebuddy_costs.metrics!='{}' AND """ + " AND ".join(where)
+                      + " ORDER BY started DESC, attempt DESC, job DESC", params)
+    seen, totals, coverage = set(), {}, {}
+    for session, raw in rows:
+        if session in seen:
+            continue
+        seen.add(session)
+        counts = json.loads(raw)
+        _add(totals, counts)
+        _add(coverage, {key: 1 for key in counts})
+    return {"scope": "session", "sessions": len(seen), "metrics": totals, "observed_sessions": coverage}
 
 
 def summarize(db, cli, *, profile=None, model=None, job=None, session=None, since=None, until=None):
@@ -284,8 +346,11 @@ def summarize(db, cli, *, profile=None, model=None, job=None, session=None, sinc
         _add(coverage, {k: 1 for k in counts})
         for name, item in details.items():
             _add(grouped.setdefault(name, {}), item)
-    return {
+    result = {
         "jobs": len(jobs), "attempts": attempts, "unknown_attempts": unknown,
         "metrics": {k: totals.get(k) for k in METRICS}, "observed_attempts": coverage,
         "by_model": grouped, "limit_signals": signals,
     }
+    if cli == "codebuddy" and model is None:
+        result["session_costs"] = _session_costs(db, where, params)
+    return result

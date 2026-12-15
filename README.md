@@ -20,6 +20,12 @@ CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to AI CLI
 
 `agent_usage` 查询任务消耗与账号额度，`agent_manage` 管理暂停、恢复和预算。服务每 60 秒刷新可查询的账号额度。详见[用量口径、后台运行与预算](USAGE.md)。目录版仍仅提供本地只读的 `agent` 和 `agent_models`。
 
+当前源码版可通过以下参数调用 `agent_usage`，查看本机与已启用 SSH 节点的用量。可核实属于同一用户和工作区的 Codex 共享额度只展示一次。Antigravity 分别显示各模型组的 5 小时和每周余量。没有独立账号接口的 CLI 仍可查看任务计数和数据缺失原因。
+
+```json
+{"node":"all","refresh":true}
+```
+
 ## Installation
 
 For any macOS host that can start a local stdio MCP server, use the locked, read-only package. It includes setup for Antigravity, CodeBuddy Code, WorkBuddy, Doubao Work, and DeepSeek Harness, plus a sample task you can use to check the connection. [Local MCP installation](https://github.com/wangtao9090/cli-agent-runner/blob/main/packaging/HOSTS.md)

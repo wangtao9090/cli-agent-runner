@@ -13,6 +13,7 @@ import agent_nodes
 import agent_runner
 import agent_service
 import agent_ssh
+import agent_usage
 
 
 @unittest.skipIf(os.name == "nt", "假 SSH 客户端使用 POSIX 解释器脚本")
@@ -92,6 +93,47 @@ class RemoteServiceTests(unittest.TestCase):
     def start(self, **changes):
         params = dict(node="desk", cli="codex", mode="read", cwd=str(self.repo), prompt="检查临时仓库")
         return self.call(**{**params, **changes})
+
+    def test_quota_match_over_ssh_needs_confirmed_identity_and_keeps_separate_ledgers(self):
+        def seed(root, digest):
+            quota = {"windows": [{"name": "codex.primary", "used_percent": 18}], "_scope": digest}
+            with (patch.object(agent_usage.probes, "enabled", return_value=True),
+                  patch.object(agent_usage.probes, "probe", return_value=quota)):
+                agent_usage.report(root, "codex", refresh=True)
+        def report():
+            result = agent_service.usage(self.root, {"node": "all", "cli": "codex"})
+            self.assertNotIn("_scope", json.dumps(result))
+            self.assertNotIn("a" * 64, json.dumps(result))
+            self.assertNotIn("error", result["nodes"]["desk"])
+            return result
+        seed(self.root, "a"*64)
+        seed(self.remote, "b"*64)
+        agent_usage.manage(self.root, "codex", action="pause")
+        agent_usage.record_attempt(self.remote, {"cli": "codex", "id": "job"}, 1, self.remote, {"total_tokens": 5})
+        # 用量及重置时间相同也不能判为同一账号。
+        split = report()
+        self.assertEqual(split["accounts"], {})
+        self.assertIn("quota", split["nodes"]["desk"]["entries"][0])
+        seed(self.remote, "a"*64)
+        grouped = report()
+        group, = grouped["accounts"].values()
+        self.assertEqual(group["grouped_by"], "identity")
+        self.assertEqual(group["nodes"], ["local", "desk"])
+        self.assertEqual(group["node"], "desk")
+        local, remote = (grouped["nodes"][n]["entries"][0] for n in group["nodes"])
+        self.assertEqual(local["quota_ref"], remote["quota_ref"])
+        self.assertNotIn("quota", local)
+        self.assertNotIn("quota", remote)
+        self.assertTrue(local["policies"][0]["paused"])
+        self.assertFalse(remote["policies"])
+        self.assertEqual((local["usage"]["jobs"], remote["usage"]["jobs"]), (0, 1))
+        with patch.dict(os.environ, CLI_AGENT_RUNNER_USAGE_GROUPS='{"codex":"team"}'):
+            explicit = report()
+            self.assertEqual(explicit["accounts"]["codex/team"]["nodes"], ["local"])
+            self.assertIn("quota", explicit["nodes"]["desk"]["entries"][0])
+        single = agent_service.usage(self.root, {"node": "desk", "cli": "codex"})
+        self.assertNotIn("_scope", json.dumps(single))
+        self.assertIn("quota", single["entries"][0])
 
     def test_inventory_only_reveals_authorized_remote_clis(self):
         report = agent_service.inventory(self.root, node="desk", refresh=True)["nodes"][0]

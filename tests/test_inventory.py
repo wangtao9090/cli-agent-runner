@@ -142,7 +142,9 @@ class InventoryTests(unittest.TestCase):
 
     def test_stop_and_timeout_are_unknown_and_do_not_block_other_clis(self):
         slow = self.fake("codex", sleep=20)
-        self.fake("claude")
+        fast = self.fake("claude", auth='{"loggedIn":true}')
+        # 新建可执行文件首次启动耗时不稳定。先预热对照项，计时阶段仍实际并发运行两条命令。
+        subprocess.run([str(fast), "--version"], input=b"", capture_output=True, check=True, timeout=10)
         stop = threading.Event()
         stop.set()
         self.assertIsNone(probes.inventory(["codex"], stop)["codex"]["runnable"])
@@ -162,6 +164,7 @@ class InventoryTests(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 3)
         self.assertIsNone(rows["codex"]["runnable"])
         self.assertTrue(rows["claude"]["runnable"])
+        self.assertEqual(rows["claude"]["auth"], "logged_in")
 
     def test_remote_preflight_probes_only_requested_and_allowed_cli(self):
         codex, claude, hidden = self.fake("codex"), self.fake("claude"), self.fake("qwen")

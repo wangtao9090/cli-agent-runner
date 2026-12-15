@@ -51,17 +51,29 @@ class ServiceUsageTests(unittest.TestCase):
         stop = threading.Event()
         connected = threading.Event()
         unblock = threading.Event()
+        inventory_done = threading.Event()
+        local_inventory = service._local_inventory
+
+        def inventory(*args):
+            try:
+                return local_inventory(*args)
+            finally:
+                inventory_done.set()
+
         def stalled(*args):
             connected.set()
             unblock.wait(5)
         with (patch.object(service.agent_nodes, "enabled", return_value=["slow"]),
               patch.object(service.agent_ssh, "call", side_effect=stalled),
+              patch.object(service, "_local_inventory", side_effect=inventory),
               patch.object(service.agent_probes, "inventory", return_value={}),
               patch.object(agent_usage, "refresh_due")):
             thread = threading.Thread(target=service.refresh, args=(self.root, stop))
             thread.start()
             try:
                 self.assertTrue(connected.wait(2))
+                # 确认本机已释放 inventory.lock，避免 Windows 在异步清理之前删除临时目录。
+                self.assertTrue(inventory_done.wait(2))
                 stop.set()
                 thread.join(2)
                 self.assertFalse(thread.is_alive())
