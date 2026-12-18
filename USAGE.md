@@ -1,96 +1,120 @@
-# 查询用量和控制派发
+# Track usage and control job dispatch
 
-普通版在每台执行机器的数据目录中维护 `usage.sqlite3`。默认目录为 `~/.claude/cli-agent-runner`。首次查询或设置预算时会从已有终态任务中补录能恢复的计数，之后按任务和尝试去重。目录版不收集这些信息，仍只有两项本地工具。
+The ordinary server stores job usage in `usage.sqlite3` on each machine that runs jobs. The default data directory is `~/.claude/cli-agent-runner`. The first usage query or budget request recovers available counts from jobs that have already ended. Runner tracks each job and attempt once. Directory mode exposes only two local tools and does not collect usage.
 
-## 查一次用量
+## Query usage
 
-以下代码块是 MCP 参数。调用 `agent_usage`，省略参数查看本机全部 13 个 CLI，也可以指定一个 CLI 和时间范围。时间接受 Unix 秒或 ISO 8601，推荐附时区。统计按任务开始时间，包含起点、不包含终点。
+The JSON examples below are arguments for `agent_usage`. Call it without arguments to see all 13 CLI adapters on the local machine. To narrow the results, specify a CLI and a time range. Use Unix seconds or ISO 8601 timestamps, preferably with a time zone. Runner filters by job start time, including `since` and excluding `until`.
 
 ```json
 {"cli":"codex","since":"2026-12-01T00:00:00Z","until":"2027-01-01T00:00:00Z"}
 ```
 
-按 `job`、`session`、`model`、`profile` 可进一步筛选。远端任务号和会话号带节点身份，原样传回即可。筛选只影响任务统计，账号的当前额度和策略仍按执行节点展示。查询所有已启用节点时，个别机器不可达会在其下显示错误。
+You can also filter by `job`, `session`, `model`, or `profile`. Remote job and session IDs include the node identity. Pass them back unchanged. When filtering by job or session, query the node that owns it. Filters apply to job statistics. Runner still reports the current account quota and policies for the node.
+
+To refresh Codex usage on the local machine and every enabled SSH node, use the request below. If a node is unreachable, its entry contains an error and the other nodes still return results.
 
 ```json
 {"node":"all","cli":"codex","refresh":true}
 ```
 
-| 字段 | 解释 |
+| Field | How to read it |
 | --- | --- |
-| `usage.jobs`、`attempts` | 去重后的任务数和尝试数。重试两次执行会计入两次尝试，仍是一个任务。取消、失败或超时也可能产生用量。 |
-| `usage.metrics` | 统计 CLI 上报的输入、输出、缓存读写、推理 token、总 token、付费请求、AI credits 和美元费用。优先使用原生合计。缓存和推理可能已含在输入或输出里，勿重复相加。 |
-| `usage.session_costs` | CodeBuddy 的会话累计快照。只在未按模型筛选时提供，详见下文。 |
-| `observed_attempts`、`unknown_attempts` | 各指标有数据的尝试数、完全缺少计数的尝试数。空值代表无法确认，不按 0 计费。不根据模型价格估算账单。 |
-| `by_model`、`limit_signals` | 按已知模型归类，缺失时记为 `(default)`。结构化错误可标记限流或额度拒绝的尝试次数，不据此停用整个 CLI。 |
-| `quota` | 独立的账号快照，可能包含用量窗口、剩余比例、重置时间或余额。时间戳均为 Unix 秒。与任务统计的口径不同。 |
-| `policies` | 当前节点的暂停状态、周期预算、已知消耗和缺失计数。 |
+| `usage.jobs`, `usage.attempts` | Counts of distinct jobs and execution attempts. A job that runs twice counts as one job and two attempts. Cancelled, failed, and timed-out jobs can still incur usage. |
+| `usage.metrics` | CLI-reported input, output, cache read, cache write, reasoning, and total tokens, plus paid requests, AI credits, and costs in USD. Runner prefers native totals. Input and output counts may already include cached or reasoning tokens. Avoid adding them twice. |
+| `usage.session_costs` | CodeBuddy session totals. Available when the query has no model filter. See [Doubao and CodeBuddy job usage](#doubao-and-codebuddy-job-usage). |
+| `usage.observed_attempts`, `usage.unknown_attempts` | The number of attempts that reported each metric and the number with no counters at all. A null value means the amount is unknown. Runner does not infer costs from model pricing. |
+| `usage.by_model`, `usage.limit_signals` | Usage by model, with `(default)` for an unknown model, and counts of attempts with structured rate-limit or quota errors. These errors alone do not disable the CLI. |
+| `quota` | An account snapshot that can include usage windows, percentages remaining, reset times, and a balance. Timestamps are in Unix seconds. A snapshot is independent of the job totals for the selected period. |
+| `policies` | The node's pause state, budget periods and limits, recorded consumption, and missing counts. |
 
-账号探测使用执行机器已有登录，只查询用量和必要的账号信息，不派发推理任务。实际账号是否支持取决于原生 CLI、账号类型和网络。
+## Check account quotas
 
-| CLI | 账号额度来源 |
+Runner uses the existing sign-in on the machine that runs the CLI. It requests usage and the account information needed to interpret it, without starting an inference job. Availability depends on the CLI, account type, and network connection.
+
+| CLI | Quota source |
 | --- | --- |
-| Codex | app-server 的 `account/rateLimits/read`，读取额度窗口和可用的积分信息 |
-| Claude Code | 控制通道 `get_usage` 和任务中的额度事件 |
-| Copilot | 原生 `account.getQuota` 的窗口百分比和已用量。若 `resetDate` 在采集时已过，保留本次余量，标记 `reset_status=unreliable` 并清空 `resets_at`，不会据此阻止任务。正常未来重置时间到期后窗口仍会失效。 |
-| Antigravity | 确认当前 `agy` 提供 `usage` 子命令后执行 `agy usage --json`。按 `group` 和 `window_minutes` 查看各模型组的 5 小时、每周余量。单个模型组用尽不会停用整个 CLI。 |
-| DeepSeek | 在执行环境已有 `DEEPSEEK_API_KEY` 时查询官方余额接口 |
-| 豆包、CodeBuddy、Qwen、Kimi、TRAE、OpenCode、Kiro、Grok | 未接入独立账号接口。查看 `quota.reason` 了解原因。保留 CLI 返回的任务计数和可识别的错误信号。 |
+| Codex | The app-server method `account/rateLimits/read` returns quota windows and any available credit information. |
+| Claude Code | The `get_usage` control request and quota events emitted during jobs. |
+| Copilot | The native `account.getQuota` method returns percentages and usage for each window. If `resetDate` is already in the past when sampled, Runner keeps the current remaining quota, sets `reset_status=unreliable`, clears `resets_at`, and avoids blocking jobs on that basis. A valid future reset time still expires the window when it arrives. |
+| Antigravity | If the installed `agy` supports the `usage` subcommand, Runner runs `agy usage --json`. Use `group` and `window_minutes` to identify the five-hour and weekly quotas for each model group. Exhausting one group alone does not disable the entire CLI. |
+| DeepSeek | Runner queries the official balance endpoint when `DEEPSEEK_API_KEY` is already set in the execution environment. |
+| Doubao, CodeBuddy, Qwen, Kimi, TRAE, OpenCode, Kiro, Grok | Runner has no separate account quota query for these CLIs. See `quota.reason` for details. Runner keeps any job counters and recognized error signals the CLI reports. |
 
-达到 80% 或 95% 时分别标为 `warning` 和 `critical`。仅在有效快照能确认账号不可用时以 `exhausted` 拦截新任务。额度窗口用满后仍可能允许使用积分。缺少数据、无独立接口或快照失效分别标为 `unknown`、`unsupported` 和 `stale`。失效原因见 `stale_reason`，包括刷新失败、超过 60 秒或已过原生重置时间。此时仅保留 `last_known` 供参考。
+Runner marks usage at 80% as `warning` and at 95% as `critical`. It blocks new jobs with `exhausted` only when a valid snapshot confirms the account cannot run them. Some accounts can still use credits after a quota window fills up.
 
-### 豆包和 CodeBuddy 的任务用量
+The status is `unknown` when data is missing, `unsupported` when the CLI has no supported account query, and `stale` when the snapshot is no longer valid. Check `stale_reason` for a failed refresh, a snapshot at least 60 seconds old, or a reset time that has passed. The `last_known` snapshot is for reference only.
 
-豆包读取最终回执的 `usage` 或 `result.usage`，包括原生 ACP 缓存和推理计数。只有文本结果、没有用量的任务记入 `unknown_attempts`，无法从正文反推出消耗。
+### Doubao and CodeBuddy job usage
 
-CodeBuddy 的任务用量优先使用本次调用的完整 `modelUsage` 明细，避免累计历史缓存。回执中固定为 0 的 `total_cost_usd` 按未报告处理。回执若包含 `codebuddy.ai/sessionCost` v1，Runner 另存该会话的总计。升级时可以从仍保留的历史回执补录这份快照，原任务账本不重复入账。
+For Doubao, Runner reads `usage` or `result.usage` from the final response, including native ACP cache and reasoning counters. A text-only result without usage counts toward `unknown_attempts`. Runner cannot recover token counts from the response text.
 
-查询时对符合筛选条件的记录按会话去重，每个会话仅取最后一份已上报的快照。`usage.session_costs.sessions` 是有快照的会话数，`metrics` 是这些快照中的已知 token 和原生积分 `credits`，`observed_sessions` 说明每项覆盖了多少会话。未上报的字段不参与汇总。
+For CodeBuddy, Runner prefers complete `modelUsage` details for the current call to avoid counting cached history again. It treats a placeholder `total_cost_usd` of zero as missing. If a response includes version 1 of `codebuddy.ai/sessionCost`, Runner stores the session total separately. After an upgrade, Runner can recover those snapshots from retained responses without recording the original jobs twice.
 
-会话累计可能包含查询时段之前的轮次和其他客户端的活动。即使指定单个任务，也不要将会话累计与任务消耗相加。预算只使用任务账本，按模型筛选时省略无法分摊的会话累计。
+For each session that matches the filters, Runner uses the most recent reported snapshot. Within `usage.session_costs`, `sessions` counts sessions with snapshots, `metrics` totals the reported tokens and native `credits`, and `observed_sessions` counts the sessions that reported each metric. Totals exclude missing values.
 
-### 跨节点共享额度
+**Do not add session totals to job usage.** A session can include turns before the selected period and activity from other clients, even when the query selects a single job. Budgets use only the job records. A model filter omits session totals because Runner cannot reliably attribute them to a particular model.
 
-`node=all` 返回各节点的 `nodes` 和共享额度 `accounts`。条目有 `quota_ref` 时，使用 `accounts[quota_ref].quota`。其余条目直接读取自己的 `quota`。共享项列出成员 `nodes` 和提供最新有效快照的 `node`。合并只影响展示，任务、预算、暂停状态仍按执行节点管理。
+### Shared quotas across nodes
 
-- **自动识别**。普通版从同一个 Codex app-server 进程查询额度和 `account/read`。只有服务来源、用户和工作区均能核实且至少两台机器具有匹配的有效快照时才合并，标记为 `grouped_by=identity`。节点只保存组合摘要，跨节点比对使用本次请求随机值。自动组编号仅在当前响应有效。不会根据百分比或重置时间推测账号。
-- **手动指定**。在需要共享的各执行环境中配置相同的 `CLI_AGENT_RUNNER_USAGE_GROUPS='{"codex":"shared-team"}'`。远端需要在非交互 SSH 环境内设置。只填别名，不填邮箱、密钥或令牌。手动分组优先，按 CLI 和别名合并，标记为 `grouped_by=manual`。
-- **版本兼容**。旧版节点和缺少身份信息的快照仍可独立查询。升级时保留数据目录，更新两端代码并重启原有采集服务和 MCP 客户端。可用 `{"node":"all","cli":"codex","refresh":true}` 检查结果。
+A request with `node=all` returns results by node in `nodes` and shared quotas in `accounts`. If an entry contains `quota_ref`, read `accounts[quota_ref].quota`. Otherwise, read the entry's own `quota`. Each shared entry lists its member `nodes` and the source `node` for the most recent valid snapshot. Grouping changes how quotas appear. Each node keeps its own jobs, budgets, and pause settings.
 
-## 每分钟刷新
+- **Automatic grouping** uses the same Codex app-server process to query both the quota and `account/read`. Runner sets `grouped_by=identity` only when at least two nodes have valid snapshots with the same verified service origin, user, and workspace. Each node stores a digest of the combined identity. Cross-node comparisons use a fresh random value for each request. Automatic group IDs are valid only within that response. Matching percentages or reset times alone never establish identity.
+- **Manual grouping** takes precedence. Set the same alias on each machine sharing a quota, for example `CLI_AGENT_RUNNER_USAGE_GROUPS='{"codex":"shared-team"}'`. On remote machines, set it in the non-interactive SSH environment. Keep email addresses, keys, and tokens out of aliases. Runner groups by CLI and alias and reports `grouped_by=manual`.
+- **Upgrades** preserve access to older nodes and snapshots without identity data as separate entries. Keep the data directories, update both ends, and restart the collector and MCP client. Check the result with `{"node":"all","cli":"codex","refresh":true}`.
 
-普通 MCP 进程启动时会检查到期账号，之后按 60 秒周期运行，同时更新本机与已启用 SSH 节点的 CLI 清单和节点健康状态。账号额度查询与 CLI 的安装、登录检查各自独立。手动传 `refresh=true` 不改变下一次定时刷新。任务消耗在每次尝试结束时记录。模型目录沿用自身周期，远端模型可手动刷新。
+## Refresh every minute
 
-需要在退出 MCP 客户端后持续采集时，可用同一用户、相同 PATH、登录环境和数据目录，将以下第一条命令交给系统的用户级服务管理器。第二条用于单次检查。常驻服务与多个 MCP 客户端共享时钟，无需为每个客户端重复配置。机器休眠、离线或服务停止时无法刷新。
+At startup, the ordinary MCP server checks for accounts due for a refresh. Every 60 seconds it refreshes account quotas, the local and remote CLI inventories, and the health of enabled SSH nodes. Quota checks run independently of installation and sign-in checks. A manual `refresh=true` leaves the next scheduled refresh unchanged. Runner records job usage as each attempt ends. The model catalog has its own refresh schedule. You can also refresh remote models manually.
+
+To keep collecting usage after the MCP client exits, register the first command below with your operating system's per-user service manager. Use the same user, `PATH`, sign-in environment, and data directory as the MCP server. The second command runs a single check.
 
 ```sh
 .venv/bin/python agent_service.py
 .venv/bin/python agent_service.py --once
 ```
 
-- `CLI_AGENT_RUNNER_USAGE_PROBES=0` 关闭账号额度查询，保留任务账本和 CLI 版本、登录状态检测。设置了自定义 CLI 路径时，默认跳过对应的自动探测。确认路径可信后可在执行端设为 `1` 启用，也可以手动刷新。
-- 新账号建议使用独立的 `CLI_AGENT_RUNNER_DATA_DIR`，避免混入同一目录内旧账号的任务或快照。账本存计数、模型和会话摘要，任务正文、原生日志与结果按原有机制保存在任务目录。请限制数据目录访问权限。
+The collector and MCP clients share one refresh schedule. A single collector suffices for clients using the same data directory. A sleeping or offline machine cannot refresh its data. Refreshes also stop when no collector or MCP server is running.
 
-## 暂停和预算
+- Set `CLI_AGENT_RUNNER_USAGE_PROBES=0` to turn off account quota queries while keeping job records, CLI version checks, and sign-in checks. By default, Runner skips automatic quota queries for CLIs with custom executable paths. After verifying the path, set the variable to `1` on the execution machine or request a manual refresh.
+- Use a separate `CLI_AGENT_RUNNER_DATA_DIR` for a new account to keep prior jobs and snapshots separate. The database stores counts, models, and session summaries. Job directories retain prompts, native logs, and results. Restrict access to the data directory.
 
-以下均调用 `agent_manage`。下面的示例为本机 Codex 设置每日 10 万 token 的预算，随后分别展示查询、暂停、恢复、清除预算的参数。仅执行实际需要的操作。
+## Pause dispatch and set budgets
+
+Each example below is a separate `agent_manage` request. Run only the actions you need.
+
+Set a daily budget of 100,000 tokens for local Codex and request a warning at 80%.
 
 ```json
 {"action":"set_budget","cli":"codex","window":"day","metric":"tokens","limit":100000,"threshold":80}
 ```
+
+Inspect the current policy.
+
 ```json
 {"action":"show","cli":"codex"}
 ```
+
+Pause new jobs.
+
 ```json
 {"action":"pause","cli":"codex"}
 ```
+
+Resume dispatch without clearing the budget.
+
 ```json
 {"action":"resume","cli":"codex"}
 ```
+
+Remove the budget.
+
 ```json
 {"action":"clear_budget","cli":"codex"}
 ```
 
-每个 CLI 和配置范围可设置一条预算，再次设置会替换。周期支持 UTC 日、周（从周一开始）和自然月。指标可选 `tokens`、`jobs`、`requests`、`cost_usd`。达到预警阈值会提示，达到预算后阻止后续派发，包括续聊。暂停和预算各自生效，恢复派发不会清除预算。**预算仅计算已入账的已知消耗，无法保证账单硬上限。** 在途和并发任务仍可能产生额外费用。
+Each CLI and profile scope can have one budget. Setting another replaces it. Periods follow UTC days, weeks starting on Monday, or calendar months. Supported metrics are `tokens`, `jobs`, `requests`, and `cost_usd`. Runner warns at the configured threshold and blocks subsequent jobs, including session continuations, when recorded usage reaches the limit. Pausing and budgeting apply independently.
 
-Kimi、Kiro 和 DeepSeek 可指定 `profile` 为 `read`、`write` 或 `full`，省略时策略覆盖该 CLI 的所有配置，单独配置与全局策略同时生效。其他 CLI 使用 `default`。管理远端需指定 `node` 且两端均允许远程管理，详见 [SSH 节点说明](SSH-NODES.md)。
+**A budget cannot guarantee a hard billing cap.** Runner counts only known usage already on record. Jobs in progress and concurrent jobs can incur additional costs.
+
+For Kimi, Kiro, and DeepSeek, set `profile` to `read`, `write`, or `full`. Omit it to cover all profiles for that CLI. Both profile-specific and global policies apply. Other CLIs use `default`. To manage a remote node, specify `node` and enable remote management at both ends. See [SSH node policies](SSH-NODES.md#2-restrict-remote-execution).

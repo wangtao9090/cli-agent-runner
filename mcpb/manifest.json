@@ -2,8 +2,8 @@
   "manifest_version": "0.4",
   "name": "cli-agent-runner",
   "display_name": "CLI Agent Runner",
-  "version": "0.12.0",
-  "description": "将任务交给本机或已登记的 SSH 节点，查询模型、会话和用量，按分钟刷新额度并管理派发预算。",
+  "version": "0.12.1",
+  "description": "Run jobs locally or over SSH, check models and sessions, track usage and quotas every minute, and manage dispatch budgets.",
   "author": {
     "name": "wangtao"
   },
@@ -32,23 +32,23 @@
   "tools": [
     {
       "name": "agent",
-      "description": "派发本地或 SSH 任务、查询、取消、分页和续聊。远端和实验性适配器的新任务须指定权限，其他本地新任务默认 full。"
+      "description": "Start local or SSH jobs, check status, cancel jobs, page through results, and resume sessions. New remote jobs and jobs using experimental adapters require an explicit mode. Other new local jobs default to full."
     },
     {
       "name": "agent_models",
-      "description": "查询或刷新指定节点的模型目录和推理强度。"
+      "description": "List or refresh the models and reasoning effort levels available on a node."
     },
     {
       "name": "agent_nodes",
-      "description": "首次选择执行位置，自动检测各节点的 CLI、版本与登录状态，管理用户确认的 SSH 节点。"
+      "description": "Choose where to run jobs, detect installed CLIs, versions, and sign-in status on each node, and manage SSH nodes the user has approved."
     },
     {
       "name": "agent_usage",
-      "description": "按任务、会话、模型、节点和时间查询用量、预算及账号额度。查询所有节点时合并已核实的 Codex 共享额度，按模型组显示 Antigravity 余量。"
+      "description": "Check usage, budgets, and quotas by job, session, model, node, or time range. Queries across all nodes group verified shared Codex quotas and show Antigravity quotas by model group."
     },
     {
       "name": "agent_manage",
-      "description": "查看或调整派发策略，暂停、恢复或设置预算。"
+      "description": "Inspect dispatch policies, pause or resume dispatch, and set or clear budgets."
     }
   ],
   "keywords": [

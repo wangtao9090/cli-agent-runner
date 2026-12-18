@@ -2,33 +2,38 @@
 
 CLI Agent Runner is an MCP server that runs over stdio. It sends tasks to AI CLIs on the local computer or a registered SSH node, including Codex, Copilot, Antigravity, Doubao, Claude Code, and CodeBuddy. The caller chooses the CLI, model, and reasoning effort, then decides how to verify and use the result.
 
-## 首次配置与 CLI 自动检测
+## First-time setup and CLI detection
 
-普通版首次加载时由 MCP 客户端引导用户选择执行位置。可以只用本机、配置 SSH 节点或稍后再选。已有节点登记会直接沿用。服务不会自动登记 SSH 别名。
+When you first connect to the ordinary server, you can run jobs locally, set up SSH nodes, or decide later. Runner keeps existing node registrations. It registers an SSH host only after you select it.
 
-使用 `agent_nodes` 查看本机和已启用节点上实际检测到的 CLI。默认只查本机。运行中的普通版或独立采集服务每 60 秒更新清单。支持的 13 个适配器是通用能力，每台机器的安装、版本、登录和允许范围由它自己的环境决定。
+Call `agent_nodes` with `{"action":"inventory"}` to check the local machine. To include every enabled SSH node, use the following request.
 
 ```json
 {"action":"inventory","node":"all"}
 ```
 
-[首次配置与检测字段](SSH-NODES.md#首次配置) · [节点部署与验证](SSH-NODES.md) · [用量管理](USAGE.md)
+Runner supports 13 CLI adapters. Each machine's installed executables, versions, sign-in state, and permissions determine which CLIs you can use there. The ordinary server and the standalone collector refresh the inventory every 60 seconds while running.
 
-## 0.12.0 多节点用量与账号额度
+[First-time setup](SSH-NODES.md#first-time-setup) · [Read the CLI inventory](SSH-NODES.md#check-available-clis) · [Set up and verify SSH nodes](SSH-NODES.md)
 
-普通版默认在本机运行。可通过 `agent_nodes` 检查指定机器的 CLI、目录和权限，在 `agent` 与 `agent_models` 中用 `node` 选择目标。远程新任务必须显式传入 `mode`。详见 [SSH 节点部署与验证](SSH-NODES.md)。
+## Usage and account quotas across nodes
 
-`agent_usage` 查询任务消耗与账号额度，`agent_manage` 管理暂停、恢复和预算。服务每 60 秒刷新可查询的账号额度。详见[用量口径、后台运行与预算](USAGE.md)。目录版仍仅提供本地只读的 `agent` 和 `agent_models`。
+The ordinary server runs jobs locally by default. Use `agent_nodes` to check the CLI, working directory, and permissions on a remote machine. Pass its name as `node` to `agent_models` or `agent`. Every new remote job requires an explicit `mode`.
 
-用以下参数调用 `agent_usage` 可立即刷新本机和已启用 SSH 节点的用量。确认属于同一用户和工作区的 Codex 共享额度只在 `accounts` 中展示一次，各节点通过 `quota_ref` 引用。任务和预算仍按节点分别统计。
+Use `agent_usage` to check job usage and account quotas. Runner refreshes supported quotas every 60 seconds. To refresh the local machine and all enabled SSH nodes immediately, call `agent_usage` with the following arguments.
 
 ```json
 {"node":"all","refresh":true}
 ```
 
-Antigravity 按模型组展示 5 小时和每周余量。Copilot 上报的重置时间若已过期，Runner 会标记时间不可靠并保留本次余量。豆包和 CodeBuddy 可查看任务回执中提供的用量，尚不支持查询账号余量。CodeBuddy 的会话累计单独列在 `usage.session_costs` 中。
+- **Codex** quotas appear once in `accounts` when Runner verifies that multiple nodes share the same service, user, and workspace. Each node's `quota_ref` points to that entry. Job counts and budgets remain separate for each node.
+- **Antigravity** reports the remaining five-hour and weekly quotas for each model group.
+- **Copilot** quota snapshots retain the latest remaining amount even when the CLI reports a reset time in the past. Runner flags that timestamp as unreliable.
+- **Doubao and CodeBuddy** report usage from job results. Runner cannot query their account quotas separately. CodeBuddy session totals appear under `usage.session_costs`.
 
-升级后重新连接 MCP 客户端，可通过初始化响应中的 `serverInfo.version` 核对正在运行的 Runner 版本。
+Use `agent_manage` to pause or resume dispatch and set budgets. See [Usage, background collection, and budgets](USAGE.md). Directory mode provides only the local, read-only tools `agent` and `agent_models`.
+
+After upgrading, reconnect your MCP client and check `serverInfo.version` in the initialization response to confirm which version is running.
 
 ## Installation
 
@@ -54,7 +59,7 @@ When upgrading from `ai-crew` 0.6.x, rename the existing server registration in 
 
 Reuse your data directory across an upgrade to keep existing job IDs and sessions. You can resume with the original CLI, session ID, and effective working directory.
 
-For Claude Desktop, install [`cli-agent-runner-0.12.0.mcpb`](dist/cli-agent-runner-0.12.0.mcpb). If you have the `ai-crew` extension installed, disable it before installing the new one. The bundle includes the server and its dependency declaration. Install `uv` before opening it so the extension can start the server and resolve its Python dependencies.
+For Claude Desktop, install [`cli-agent-runner-0.12.1.mcpb`](dist/cli-agent-runner-0.12.1.mcpb). If you have the `ai-crew` extension installed, disable it before installing the new one. The bundle includes the server and its dependency declaration. Install `uv` before opening it so the extension can start the server and resolve its Python dependencies.
 
 Run `bash build-mcpb.sh build/mcpb-check` to rebuild into a separate folder and `.venv/bin/python -m unittest discover -s tests -v` to run the offline tests.
 
